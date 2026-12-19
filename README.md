@@ -4,7 +4,7 @@
 
 ## 安装与更新
 
-使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.11)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
+使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases)。在管理面板的插件页粘贴以下地址。安装成功后，Bot会等待当前任务完成并自动重载。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/download/youtubemusic.wasm.gz
@@ -22,7 +22,7 @@ https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/downlo
 | `/lyric ytm lYBUbBu4W08` | 获取纯文本歌词 |
 | `/login ytm`、`/login ytm token` | 提交Cookie |
 
-匹配器识别YouTube Music和YouTube的watch、shorts、embed、v链接、youtu.be短链、11位videoId及带有`ytm:`等前缀的单曲引用。watch链接带有list参数时仍按单曲处理。SDK的Match没有群聊上下文，普通YouTube链接和裸ID也会参与匹配。
+匹配器识别YouTube Music和YouTube的watch、shorts、embed、v链接、youtu.be短链、11位videoId及带有`ytm:`等前缀的单曲引用。watch链接带有list参数时仍按单曲处理。直接发送YouTube单曲链接即可点歌。使用裸ID时，发送 `/ytmusic <videoId>` 或 `/music ytm <videoId>`。宿主会跳过普通聊天消息中的裸ID。
 
 搜索使用Songs筛选，按videoId去重并通过continuation翻页。接口只提供游标，`total`表示当前已读页面中确认的歌曲数。歌词来自next的歌词页和browse的正文，按原文写入SDK的`LRC`字段。
 
@@ -65,9 +65,11 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 ## 构建与测试
 
-使用Go 1.26或更高版本。在插件仓库根目录执行 `./build.sh --check` 运行检查、测试并构建，直接执行 `./build.sh` 只构建。
+使用Go 1.27.5或更高版本。在插件仓库根目录执行 `./build.sh --check` 运行检查、测试并构建，直接执行 `./build.sh` 只构建。
 
-独立构建和CI通过 `pluginsdk@latest` 选择SDK，在临时模块文件中锁定本次构建的依赖，保留仓库中的 `go.mod` 和 `go.sum`。`version.json` 的 `sdk` 字段记录实际版本。使用本地SDK联调时，在尚无 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`，再按上述命令构建。设置 `GOWORK=off` 可切回独立构建。
+独立构建和CI需要Git和上游仓库的网络访问权限。脚本直接从上游解析一次 `pluginsdk@latest`，在临时模块文件中锁定测试和打包所用的版本，保留仓库中的 `go.mod` 和 `go.sum`。同一标签再次构建时可能选中更新的SDK，可在 `dist/version.json` 的 `sdk` 字段查看实际版本。
+
+使用本地SDK联调时，在尚无 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`。脚本沿用当前工作区，本地SDK的版本标为 `workspace`。执行 `GOWORK=off ./build.sh --check` 可按CI的方式独立构建。
 
 脚本生成 `dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz` 和 `dist/version.json`。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。同一目录内只保留一种格式。
 
