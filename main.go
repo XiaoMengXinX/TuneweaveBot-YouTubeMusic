@@ -10,7 +10,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.2.0"
+const pluginVersion = "1.3.0"
 const providerName = "youtubemusic"
 const displayName = "YouTube Music"
 const origin = "https://music.youtube.com"

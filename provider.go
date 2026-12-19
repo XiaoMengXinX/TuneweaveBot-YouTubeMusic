@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mime"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -85,7 +86,7 @@ func (p *provider) playerMetadata(ref pluginsdk.Ref) (*pluginsdk.TrackSummary, e
 	return &song, nil
 }
 
-func (p *provider) Resolve(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
+func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 	if err := validateRef(ref); err != nil {
 		return nil, err
 	}
@@ -124,54 +125,225 @@ func (p *provider) Resolve(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 			result = alt
 		}
 	}
-	if reason := result.audio(track); reason != "" {
+	reason, err := p.audio(c, result, track)
+	if err != nil {
+		return nil, err
+	}
+	if reason != "" {
 		return track, &pluginsdk.NoAudio{Reason: reason}
 	}
 	return track, nil
 }
 
-func (r *playerResponse) audio(track *pluginsdk.Track) string {
-	switch status := r.PlayabilityStatus; {
-	case status.Status == "AGE_CHECK_REQUIRED" || status.Status == "AGE_VERIFICATION_REQUIRED":
-		return "YouTube要求验证账号年龄"
-	case status.Status == "LOGIN_REQUIRED" || status.Status == "CONTENT_CHECK_REQUIRED":
-		return "YouTube要求登录或验证后才能播放"
-	case len(r.StreamingData.LicenseInfos) > 0:
-		return "YouTube Music要求播放许可"
-	case r.reloadRequested():
-		return "YouTube Music要求重新加载播放页面，未提供音频直链"
-	case status.Status != "OK":
-		if strings.Contains(status.Reason, "not available in your country") {
-			return "当前地区无法播放这首歌"
-		}
-		return "YouTube Music当前不允许播放这首歌"
-	}
-	streams := r.StreamingData
-	selectAudio(track, streams.AdaptiveFormats)
-	selectAudio(track, streams.Formats)
-	if track.AudioURL == "" {
-		return "YouTube Music未提供可直接下载的未加密音频"
-	}
-	return ""
+type audioCandidate struct {
+	format  audioFormat
+	ext     string
+	bitrate int
 }
 
-func selectAudio(track *pluginsdk.Track, formats []audioFormat) {
-	for _, f := range formats {
-		ext := f.directExt()
-		if ext == "" {
-			continue
-		}
-		bitrate := cmp.Or(f.AverageBitrate, f.Bitrate)
-		if track.Ext == "m4a" && ext != "m4a" {
-			continue
-		}
-		preferM4A := ext == "m4a" && track.Ext != "m4a"
-		if track.AudioURL != "" && !preferM4A && bitrate <= track.BitRate {
-			continue
-		}
-		track.AudioURL, track.Ext, track.BitRate = f.URL, ext, bitrate
-		track.Size, _ = strconv.ParseInt(f.ContentLength, 10, 64)
+type audioDecodeError struct {
+	reason string
+	stop   bool
+}
+
+func (e *audioDecodeError) Error() string { return e.reason }
+
+type solverLoader struct {
+	provider *provider
+	ctx      *pluginsdk.Context
+	tried    bool
+	solver   *jsSolver
+	err      error
+}
+
+func (l *solverLoader) get() (*jsSolver, error) {
+	if !l.tried {
+		l.tried = true
+		l.solver, l.err = l.provider.loadJSSolver(l.ctx)
 	}
+	return l.solver, l.err
+}
+
+func (p *provider) audio(c *pluginsdk.Context, r *playerResponse, track *pluginsdk.Track) (string, error) {
+	switch status := r.PlayabilityStatus; {
+	case status.Status == "AGE_CHECK_REQUIRED" || status.Status == "AGE_VERIFICATION_REQUIRED":
+		return "YouTube要求验证账号年龄", nil
+	case status.Status == "LOGIN_REQUIRED" || status.Status == "CONTENT_CHECK_REQUIRED":
+		return "YouTube要求登录或验证后才能播放", nil
+	case len(r.StreamingData.LicenseInfos) > 0:
+		return "YouTube Music要求播放许可", nil
+	case r.reloadRequested():
+		return "YouTube Music要求重新加载播放页面，未提供音频直链", nil
+	case status.Status != "OK":
+		if strings.Contains(status.Reason, "not available in your country") {
+			return "当前地区无法播放这首歌", nil
+		}
+		return "YouTube Music当前不允许播放这首歌", nil
+	}
+	candidates, reason := r.audioCandidates()
+	if len(candidates) == 0 {
+		return reason, nil
+	}
+	loader := &solverLoader{provider: p, ctx: c}
+	var formatReason string
+	for _, candidate := range candidates {
+		finalURL, err := p.decodeAudioCandidate(candidate, loader)
+		if err != nil {
+			if pluginErr, ok := errors.AsType[*pluginsdk.Error](err); ok {
+				return "", pluginErr
+			}
+			if decodeErr, ok := errors.AsType[*audioDecodeError](err); ok {
+				if decodeErr.stop {
+					return decodeErr.reason, nil
+				}
+				if formatReason == "" {
+					formatReason = decodeErr.reason
+				}
+				continue
+			}
+			return "", err
+		}
+		track.AudioURL = finalURL
+		track.Ext = candidate.ext
+		track.BitRate = candidate.bitrate
+		track.Size, _ = strconv.ParseInt(candidate.format.ContentLength, 10, 64)
+		return "", nil
+	}
+	if formatReason == "" {
+		formatReason = "YouTube Music未提供可直接下载的未加密音频"
+	}
+	return formatReason, nil
+}
+
+func (r *playerResponse) audioCandidates() ([]audioCandidate, string) {
+	var candidates []audioCandidate
+	sawAudio := false
+	sawProtected := false
+	for _, group := range [][]audioFormat{r.StreamingData.AdaptiveFormats, r.StreamingData.Formats} {
+		for _, f := range group {
+			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.MimeType)), "audio/") {
+				continue
+			}
+			sawAudio = true
+			if f.protected() {
+				sawProtected = true
+				continue
+			}
+			ext := f.audioExt()
+			if ext == "" {
+				continue
+			}
+			if f.URL != "" {
+				if f.Cipher != "" || f.SignatureCipher != "" {
+					continue
+				}
+			} else if f.SignatureCipher == "" && f.Cipher == "" {
+				continue
+			}
+			bitrate := cmp.Or(f.AverageBitrate, f.Bitrate)
+			candidates = append(candidates, audioCandidate{format: f, ext: ext, bitrate: bitrate})
+		}
+	}
+	if len(candidates) == 0 {
+		if sawProtected {
+			return nil, "YouTube Music音频受DRM或其他播放保护限制"
+		}
+		if sawAudio {
+			return nil, "YouTube Music未提供受支持的音频格式"
+		}
+		return nil, "YouTube Music未提供音频格式"
+	}
+	slices.SortStableFunc(candidates, func(a, b audioCandidate) int {
+		if (a.ext == "m4a") != (b.ext == "m4a") {
+			if a.ext == "m4a" {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.bitrate, a.bitrate)
+	})
+	return candidates, ""
+}
+
+func validAudioURL(u *url.URL) bool {
+	return u != nil && u.Scheme == "https" && u.User == nil &&
+		strings.HasSuffix(strings.ToLower(u.Hostname()), ".googlevideo.com")
+}
+
+func solverLoadError(err error) error {
+	if pluginErr, ok := errors.AsType[*pluginsdk.Error](err); ok {
+		return pluginErr
+	}
+	return &audioDecodeError{reason: "无法获取或解析YouTube Music播放器脚本", stop: true}
+}
+
+func (p *provider) decodeAudioCandidate(candidate audioCandidate, loader *solverLoader) (string, error) {
+	f := candidate.format
+	var rawURL, encrypted, signatureParam string
+	hasCipher := false
+	if f.URL != "" {
+		rawURL = f.URL
+	} else {
+		cipherText := f.SignatureCipher
+		if cipherText == "" {
+			cipherText = f.Cipher
+		}
+		values, err := url.ParseQuery(cipherText)
+		if err != nil {
+			return "", &audioDecodeError{reason: "YouTube Music音频签名格式无效"}
+		}
+		rawURL = values.Get("url")
+		encrypted = values.Get("s")
+		signatureParam = values.Get("sp")
+		if rawURL == "" || encrypted == "" {
+			return "", &audioDecodeError{reason: "YouTube Music音频签名信息不完整"}
+		}
+		hasCipher = true
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || !validAudioURL(u) {
+		return "", &audioDecodeError{reason: "YouTube Music音频地址无效"}
+	}
+	query := u.Query()
+	if query.Has("s") {
+		return "", &audioDecodeError{reason: "YouTube Music音频仍受签名保护"}
+	}
+	if hasCipher {
+		solver, err := loader.get()
+		if err != nil {
+			return "", solverLoadError(err)
+		}
+		signature, err := solver.Signature(encrypted)
+		if err != nil {
+			return "", &audioDecodeError{reason: "无法解析YouTube Music音频签名", stop: true}
+		}
+		if signatureParam == "" {
+			signatureParam = "signature"
+		}
+		query.Set(signatureParam, signature)
+	}
+	hasN := query.Has("n")
+	if hasN {
+		solver, err := loader.get()
+		if err != nil {
+			return "", solverLoadError(err)
+		}
+		challenge := query.Get("n")
+		if challenge != "" {
+			solved, err := solver.N(challenge)
+			if err != nil {
+				return "", &audioDecodeError{reason: "无法解析YouTube Music音频参数", stop: true}
+			}
+			query.Set("n", solved)
+		}
+	}
+	if hasCipher || hasN {
+		u.RawQuery = query.Encode()
+	}
+	if !validAudioURL(u) || u.Query().Has("s") {
+		return "", &audioDecodeError{reason: "YouTube Music音频地址无效"}
+	}
+	return u.String(), nil
 }
 
 type audioFormat struct {
@@ -182,15 +354,12 @@ type audioFormat struct {
 	IsEncrypted, IsDRM                             bool
 }
 
-func (f audioFormat) directExt() string {
-	if f.URL == "" || f.Cipher != "" || f.SignatureCipher != "" {
-		return ""
-	}
-	if f.DrmFamily != "" || len(f.DrmFamilies) > 0 || f.LicenseURL != "" || f.IsEncrypted || f.IsDRM {
-		return ""
-	}
-	u, err := url.Parse(f.URL)
-	if err != nil || u.Scheme != "https" || u.User != nil || !strings.HasSuffix(strings.ToLower(u.Host), ".googlevideo.com") || u.Query().Has("s") {
+func (f audioFormat) protected() bool {
+	return f.DrmFamily != "" || len(f.DrmFamilies) > 0 || f.LicenseURL != "" || f.IsEncrypted || f.IsDRM
+}
+
+func (f audioFormat) audioExt() string {
+	if f.protected() {
 		return ""
 	}
 	kind, params, err := mime.ParseMediaType(f.MimeType)

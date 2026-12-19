@@ -45,9 +45,11 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 播放时先查询音乐站的 `player`。如果它返回 `UNPLAYABLE` 并明确要求重新加载页面，且没有播放许可要求，插件会匿名查询同一videoId的YouTube公开播放器。公开播放器也要求重载时，插件从播放页读取初始播放器响应。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
 
-`Resolve`只接收播放状态为`OK`的未加密HTTPS音频直链，优先选择M4A，同类按bitrate选择。可用的WebM和MP3作为备选。插件将原始URL填入`Track.AudioURL`，由宿主下载。M4A和MP3写入标签，WebM保留原文件。宿主下载器根据HEAD响应判断是否使用HTTP Range。当前SDK没有指定单段长度的配置。
+登录后音乐站的播放器可能返回状态 `OK`，但音频格式只提供 `signatureCipher`。插件从 `https://www.youtube.com/iframe_api` 读取当前播放器版本，下载对应的 `base.js`，在纯 Go 的 `goja` 运行时中执行裁剪出的签名和 `n` 参数求解代码。裁剪只保留播放器初始化、URL 包装和相关辅助函数，结果按播放器版本缓存在插件KV；版本变化、缓存缺失或无法执行时重新生成。读取播放器脚本的请求不携带Cookie、Authorization或X-Origin。
 
-登录状态不能证明某首歌可下载。遇到登录验证、播放许可限制或只有受保护的流时，插件保留可用的歌曲信息并返回`NoAudio`。若平台要求登录且未返回元数据，插件返回`auth_required`。
+`Resolve`解析 `signatureCipher`（以及旧格式的 `cipher`）中的地址、`s` 和 `sp`，求解签名并更新对应查询参数；地址包含 `n` 时也使用同一求解器转换。最终只接收未加密的 HTTPS `*.googlevideo.com` 音频直链，按播放器声明的格式优先选择 M4A，同类按bitrate选择，可用的WebM和MP3作为备选。插件将最终URL填入`Track.AudioURL`，由宿主下载。M4A和MP3写入标签，WebM保留原文件。宿主下载器根据HEAD响应判断是否使用HTTP Range。当前SDK没有指定单段长度的配置。
+
+登录状态不能证明某首歌可下载。插件区分登录失效、年龄验证、地区限制、播放许可、DRM或加密保护、音频格式不支持以及播放器脚本解析失败。遇到这些情况时，有歌曲信息则保留并返回`NoAudio`及原因；播放器脚本请求限流返回`rate_limited`。若平台要求登录且未返回元数据，插件返回`auth_required`。
 
 ## 构建与测试
 
@@ -58,10 +60,10 @@ go test ./...
 ./build.sh
 ```
 
-测试使用pluginsdk的模拟宿主和虚构Cookie，可离线运行。脚本生成`dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz`和`dist/version.json`。宿主只需加载一个版本的插件文件。可设置`RELEASE_URL`注入压缩包与版本文件的更新地址。
+测试使用pluginsdk的模拟宿主、虚构Cookie和虚构播放器脚本，可离线运行，不依赖外部JavaScript运行时或进程。脚本生成`dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz`和`dist/version.json`。宿主只需加载一个版本的插件文件。可设置`RELEASE_URL`注入压缩包与版本文件的更新地址。
 
 ## 来源与许可
 
-Cookie会话认证和多客户端播放解析参考了yt-dlp的[YouTube登录实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_base.py)和[播放器实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_video.py)。构建和运行只需本项目列出的Go依赖。
+Cookie会话认证、多客户端播放解析以及播放器脚本求解入口的定位参考了yt-dlp的[YouTube登录实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_base.py)、[播放器实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_video.py)和[EJS求解器](https://github.com/yt-dlp/ejs)。构建和运行只需本项目列出的Go依赖，其中goja是纯Go JavaScript运行时。
 
 本项目移植自[liuran001/MusicBot-Go的YouTube Music插件](https://github.com/liuran001/MusicBot-Go/tree/05df3b4755595b52a07d4e4b4a99af12dae51718/plugins/youtubemusic)，原作者及贡献者见[上游项目](https://github.com/liuran001/MusicBot-Go)。2026年12月19日移植时，按TuneweaveBot的pluginsdk改写了注册、匹配、InnerTube请求、搜索分页、歌词解析、Cookie验证和音频交付。项目沿用[GPL-3.0](LICENSE)。
