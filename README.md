@@ -4,7 +4,7 @@
 
 ## 安装与更新
 
-使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.10)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
+使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.11)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/download/youtubemusic.wasm.gz
@@ -43,11 +43,13 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 插件仅向 `https://music.youtube.com` 的API发送Cookie，禁止跟随重定向。插件使用当前时间、音乐站Origin和可用的SAPISID、第一方或第三方会话Cookie生成认证头。没有SAPISID时，可使用第三方会话Cookie补充。
 
-插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。验证失败或无法确认登录状态时保留原凭据。新实例优先读取宿主传入的`credential`，其次读取配置，配置为空时读取KV。请保护宿主配置和数据库。
+插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。提交验证失败时保留原凭据。已确认失效的Cookie仅用于复查，其他请求改用访客身份。普通HTTP 403不改变登录状态。新实例优先读取宿主传入的`credential`，其次读取配置，配置为空时读取KV。请保护宿主配置和数据库。
 
 ## 备用音源
 
 宿主可将其他 provider 的 `auth_fallback` 指向本插件。未登录时，插件仍提供搜索和按歌名、艺人、时长匹配所需的元数据；只有播放接口提供可用音频，宿主才会按本插件来源上传和缓存。
+
+宿主可请求本地化搜索和同一videoId的时长复核。搜索页省略署名或重制年份时，`provider.release` 匿名读取YouTube公开播放器中的英文自动生成发行说明，提供歌名、艺人、时长、发行日期和缩略图。普通视频简介不作为发行信息。
 
 ## 音频与权限
 
@@ -63,12 +65,9 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 ## 构建与测试
 
-使用Go 1.26或更高版本。`go.mod` 固定了插件SDK版本。在插件仓库根目录执行
+使用Go 1.26或更高版本。在插件仓库根目录执行 `./build.sh --check` 运行检查、测试并构建，直接执行 `./build.sh` 只构建。
 
-```sh
-GOWORK=off go test -race ./...
-./build.sh
-```
+独立构建和CI通过 `pluginsdk@latest` 选择SDK，在临时模块文件中锁定本次构建的依赖，保留仓库中的 `go.mod` 和 `go.sum`。`version.json` 的 `sdk` 字段记录实际版本。使用本地SDK联调时，在尚无 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`，再按上述命令构建。设置 `GOWORK=off` 可切回独立构建。
 
 脚本生成 `dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz` 和 `dist/version.json`。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。同一目录内只保留一种格式。
 
