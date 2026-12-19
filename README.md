@@ -10,9 +10,7 @@
 | `/ytmusic https://music.youtube.com/watch?v=NPdgPZ0u3zQ` | 按单曲链接点歌 |
 | `/search ytm 关键词` | 查看搜索结果 |
 | `/lyric ytm lYBUbBu4W08` | 获取纯文本歌词 |
-| `/login ytm` | 已配置Google OAuth时打开授权链接，其他情况提交Cookie |
-| `/login ytm oauth` | 使用Google授权 |
-| `/login ytm token` | 提交Cookie |
+| `/login ytm`、`/login ytm token` | 提交Cookie |
 
 匹配器识别YouTube Music和YouTube的watch、shorts、embed、v链接、youtu.be短链、11位videoId及带有`ytm:`等前缀的单曲引用。watch链接带有list参数时仍按单曲处理。SDK的Match没有群聊上下文，普通YouTube链接和裸ID也会参与匹配。
 
@@ -29,21 +27,11 @@ cookie = ""
 timeout = 20
 ```
 
-### Google OAuth（实验性）
+Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout`是单次API请求的超时秒数，代理由宿主管理。
 
-当前网页客户端 `WEB_REMIX` 的搜索和播放接口在使用 `youtube.readonly` 时可返回403和 `ACCESS_TOKEN_SCOPE_INSUFFICIENT`。插件1.1.1和配套宿主会提示授权范围不足，并保留已有凭据。改用 `youtube` 管理权限的对照测试仍返回400和 `INVALID_ARGUMENT`。已登录账号遇到权限不足时，插件报告未登录，业务请求返回 `auth_required`。需要登录时可用 `/login ytm token`。
+管理员在私聊发送 `/login ytm`，或在面板选择YouTube Music登录。提交单行Cookie值（可带 `Cookie:` 前缀），也可以粘贴Netscape格式的cookies.txt文本。只提交YouTube相关条目。插件按域名、API路径和导入时的有效期筛选Cookie，将结果合并为单行。会话过期后需要重新提交。
 
-测试OAuth时，使用支持 `AuthInsufficientScope` 的宿主和SDK。在[Google Cloud](https://console.cloud.google.com/auth/clients)启用YouTube Data API v3，配置授权页面并创建Web应用客户端。如果应用处于外部测试阶段，需将登录账号加入测试用户。此阶段Google签发的刷新令牌通常在7天后失效，需要重新授权。
-
-在客户端登记回调地址 `https://panel.example.org/oauth/youtube/callback`，将域名换成面板的实际域名。回调使用面板的协议、域名和端口，从网站根路径开始。反向代理需要把该路径转发到宿主，避免记录包含授权码的查询参数。
-
-在宿主已有的 `[webapp]` 配置段设置 `url` 和 `youtube_client_id`，通过环境变量 `TUNEWEAVE_WEBAPP_YOUTUBE_CLIENT_SECRET` 或配置项 `youtube_client_secret` 提供客户端密钥。重启后在管理面板发起登录，或发送 `/login ytm oauth`，在3分钟内完成Google授权。
-
-宿主请求 `youtube.readonly` 权限，先验证YouTube Data API，再确认YouTube Music返回已登录状态。验证成功后宿主将令牌存入SQLite，并在请求时自动续期。插件只接收登录方式标记。授权被撤销且刷新返回 `invalid_grant` 后，宿主清除令牌，当前实例恢复访客请求。重新启动时，如没有可用的OAuth令牌，插件仍会读取已有Cookie。
-
-### Cookie
-
-通过 `/login ytm token` 验证并应用Cookie后，宿主删除当前客户端保存的OAuth令牌。两种凭据都为空时使用访客模式。`timeout`是单次API请求的超时秒数，代理由宿主管理。只在可信的私密会话或管理面板提交有权使用的Cookie。输入单行Cookie值，可带`Cookie:`前缀。Cookie只随发往`https://music.youtube.com`的API请求发送，插件禁止跟随重定向。
+插件仅向 `https://music.youtube.com` 的API发送Cookie，禁止跟随重定向。插件使用当前时间、音乐站Origin和可用的SAPISID、第一方或第三方会话Cookie生成认证头。没有SAPISID时，可使用第三方会话Cookie补充。
 
 插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。验证失败或无法确认登录状态时保留原凭据。新实例优先读取宿主传入的`credential`，其次读取配置，配置为空时读取KV。请保护宿主配置和数据库。
 
@@ -53,7 +41,9 @@ timeout = 20
 
 ## 音频与权限
 
-插件通过YouTube Music网页使用的InnerTube接口查询元数据和播放状态。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
+插件通过YouTube Music的InnerTube接口查询歌曲。元数据优先来自 `next` 的同曲队列项，缺失时再查询 `player`。歌词复用队列解析逻辑。
+
+播放时先查询音乐站的 `player`。如果它返回 `UNPLAYABLE` 并明确要求重新加载页面，且没有播放许可要求，插件会匿名查询同一videoId的YouTube公开播放器。公开播放器也要求重载时，插件从播放页读取初始播放器响应。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
 
 `Resolve`只接收播放状态为`OK`的未加密HTTPS音频直链，优先选择M4A，同类按bitrate选择。可用的WebM和MP3作为备选。插件将原始URL填入`Track.AudioURL`，由宿主下载。M4A和MP3写入标签，WebM保留原文件。宿主下载器根据HEAD响应判断是否使用HTTP Range。当前SDK没有指定单段长度的配置。
 
@@ -71,5 +61,7 @@ go test ./...
 测试使用pluginsdk的模拟宿主和虚构Cookie，可离线运行。脚本生成`dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz`和`dist/version.json`。宿主只需加载一个版本的插件文件。可设置`RELEASE_URL`注入压缩包与版本文件的更新地址。
 
 ## 来源与许可
+
+Cookie会话认证和多客户端播放解析参考了yt-dlp的[YouTube登录实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_base.py)和[播放器实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_video.py)。构建和运行只需本项目列出的Go依赖。
 
 本项目移植自[liuran001/MusicBot-Go的YouTube Music插件](https://github.com/liuran001/MusicBot-Go/tree/05df3b4755595b52a07d4e4b4a99af12dae51718/plugins/youtubemusic)，原作者及贡献者见[上游项目](https://github.com/liuran001/MusicBot-Go)。2026年12月19日移植时，按TuneweaveBot的pluginsdk改写了注册、匹配、InnerTube请求、搜索分页、歌词解析、Cookie验证和音频交付。项目沿用[GPL-3.0](LICENSE)。

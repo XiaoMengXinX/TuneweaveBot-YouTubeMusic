@@ -4,42 +4,37 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.1.1"
+const pluginVersion = "1.2.0"
 const providerName = "youtubemusic"
 const displayName = "YouTube Music"
 const origin = "https://music.youtube.com"
-
-var errInsufficientScope = pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube Music授权范围不足")
 
 var commitSHA, buildTime, updateURL, versionURL string
 
 type provider struct {
 	client *http.Client
 	cookie string
-	oauth  bool
 }
 
 func init() {
 	p := &provider{}
 	pluginsdk.Register(pluginsdk.Plugin{
 		Manifest: pluginsdk.Manifest{
-			YouTubeOAuth: true,
-			Name:         providerName, DisplayName: displayName, Code: "ytm",
+			Name: providerName, DisplayName: displayName, Code: "ytm",
 			Version: pluginVersion, Commit: commitSHA, BuildTime: buildTime,
 			UpdateURL: updateURL, VersionURL: versionURL,
 			Commands:         []pluginsdk.Command{{Name: "ytmusic", Description: "使用YouTube Music点歌"}},
 			LinkHosts:        []string{"youtube.com", "youtu.be"},
-			HTTPAllowedHosts: []string{"music.youtube.com"},
+			HTTPAllowedHosts: []string{"music.youtube.com", "www.youtube.com"},
 			DefaultTagFormat: pluginsdk.TagFormatID3,
 			ConfigSchema: []pluginsdk.ConfigField{
-				{Key: "cookie", Type: "string", Secret: true, Default: "", Comment: "YouTube Music Cookie，未启用OAuth且留空时使用访客模式"},
+				{Key: "cookie", Type: "string", Secret: true, Default: "", Comment: "YouTube Music Cookie，留空使用访客模式"},
 				{Key: "timeout", Type: "int", Default: 20, Comment: "单次YouTube Music API请求的超时秒数"},
 			},
 		},
@@ -63,11 +58,6 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 	p.client = pluginsdk.NewHTTPClient()
 	p.client.Timeout = time.Duration(cfg.Timeout) * time.Second
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	p.oauth = credential == oauthCredential
-	p.cookie = ""
-	if p.oauth {
-		return nil
-	}
 	if credential == "" {
 		credential = cfg.Cookie
 	}
@@ -79,30 +69,38 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 		credential = string(saved)
 	}
 	p.cookie = cleanCookie(credential)
-	if p.cookie != "" && !validCookieHeader(p.cookie) {
+	if credential != "" && !validCookieHeader(p.cookie) {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "YouTube Music Cookie格式错误")
 	}
 	return nil
 }
 
 func (p *provider) post(endpoint string, payload map[string]any, result any) error {
-	payload["context"] = map[string]any{"client": map[string]string{
+	return p.request(origin, endpoint, payload, map[string]string{
 		"clientName": "WEB_REMIX", "clientVersion": "1.20261213.16.00", "hl": "en", "gl": "US",
-	}}
+	}, result)
+}
+
+func (p *provider) request(base, endpoint string, payload map[string]any, client map[string]string, result any) error {
+	payload["context"] = map[string]any{"client": client}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, origin+"/youtubei/v1/"+endpoint+"?prettyPrint=false", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, base+"/youtubei/v1/"+endpoint+"?prettyPrint=false", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", origin)
-	if p.oauth {
-		req.Header.Set("Authorization", "Tuneweave YouTube")
-	} else if p.cookie != "" {
-		req.Header.Set("Cookie", p.cookie)
+	if base == origin {
+		req.Header.Set("Origin", origin)
+		if p.cookie != "" {
+			req.Header.Set("Cookie", p.cookie)
+			if auth := cookieAuthorization(p.cookie, time.Now()); auth != "" {
+				req.Header.Set("Authorization", auth)
+				req.Header.Set("X-Origin", origin)
+			}
+		}
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -113,9 +111,6 @@ func (p *provider) post(endpoint string, payload map[string]any, result any) err
 		code := pluginsdk.CodeInternal
 		switch resp.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			if p.oauth && resp.StatusCode == http.StatusForbidden && insufficientScope(resp.Body) {
-				return errInsufficientScope
-			}
 			code = pluginsdk.CodeAuthRequired
 		case http.StatusTooManyRequests:
 			code = pluginsdk.CodeRateLimited
@@ -128,19 +123,4 @@ func (p *provider) post(endpoint string, payload map[string]any, result any) err
 		return fmt.Errorf("YouTube Music %s响应格式异常", endpoint)
 	}
 	return nil
-}
-
-func insufficientScope(body io.Reader) bool {
-	var result struct {
-		Error struct{ Details []struct{ Reason string } }
-	}
-	if json.NewDecoder(body).Decode(&result) != nil {
-		return false
-	}
-	for _, detail := range result.Error.Details {
-		if detail.Reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" {
-			return true
-		}
-	}
-	return false
 }

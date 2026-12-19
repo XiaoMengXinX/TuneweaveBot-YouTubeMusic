@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/plugintest"
@@ -133,63 +134,47 @@ func TestFailedLoginKeepsCookie(t *testing.T) {
 	}
 }
 
-func TestOAuthLogin(t *testing.T) {
+func TestNetscapeLogin(t *testing.T) {
+	const file = "# Netscape HTTP Cookie File\r\n" +
+		"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tmain\r\n" +
+		"music.youtube.com\tFALSE\t/youtubei/v1\tTRUE\t0\tSID\tsession\r\n" +
+		".youtube.com\tTRUE\t/\tFALSE\t1\tOLD\texpired\r\n" +
+		"youtube.com\tFALSE\t/\tTRUE\t0\tPRIVATE\thostonly\r\n" +
+		".youtube.com\tTRUE\t/watch\tTRUE\t0\tWATCH\totherpath\r\n" +
+		".youtube.com.example.org\tTRUE\t/\tTRUE\t0\tOTHER\totherdomain\r\n" +
+		".youtube.com\tTRUE\t/\tTRUE\t0\tEMPTY\t\r\n"
 	h := plugintest.New(t)
-	h.KV["cookie"] = []byte("SID=active")
 	call(t, h, "init", nil, nil)
-	oauth := true
+	const want = "SAPISID=main; SID=session"
 	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
-		auth, cookie := req.Header.Get("Authorization"), req.Header.Get("Cookie")
-		if oauth {
-			if auth != "Tuneweave YouTube" || cookie != "" {
-				t.Fatal("expected only the host authorization marker")
-			}
-		} else if cookie != "SID=active" || auth != "" {
-			t.Fatal("lost active Cookie")
+		if req.URL.Host != "music.youtube.com" || req.Header.Get("Cookie") != want || req.Header.Get("X-Origin") != origin || !strings.HasPrefix(req.Header.Get("Authorization"), "SAPISIDHASH ") {
+			t.Fatal("incorrect music session")
 		}
 		return reply(signedIn)
 	})
 	var state pluginsdk.AuthState
-	call(t, h, "auth.submit", map[string]string{"key": oauthCredential}, &state)
-	if state.State != pluginsdk.AuthSuccess || state.Persist != nil || state.Credential != "" {
-		t.Fatal("unexpected OAuth validation result")
+	call(t, h, "auth.submit", map[string]string{"key": "cookie", "token": file}, &state)
+	if state.State != pluginsdk.AuthSuccess || state.Credential != want {
+		t.Fatal("unexpected cookies.txt import")
 	}
-	oauth = false
-	var status pluginsdk.AuthStatus
-	call(t, h, "auth.status", nil, &status)
-	oauth = true
-	for _, action := range []string{"auth.apply", "init"} {
-		call(t, h, action, map[string]string{"credential": oauthCredential}, nil)
-		call(t, h, "auth.status", nil, &status)
-		if !status.Authenticated || string(h.KV["cookie"]) != "SID=active" {
-			t.Fatal("OAuth login lost or overwrote Cookie")
-		}
+	h.Config = map[string]string{"cookie": ".youtube.com\tTRUE\t/\tTRUE\t1\tSID\texpired"}
+	if err := h.Call("init", nil, nil, nil); err == nil {
+		t.Fatal("ignored invalid configured cookie")
 	}
 }
 
-func TestOAuthScopeRejection(t *testing.T) {
-	h := plugintest.New(t)
-	call(t, h, "init", map[string]string{"credential": oauthCredential}, nil)
-	for _, tc := range []struct{ body, want string }{
-		{`{"error":{"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}`, pluginsdk.AuthInsufficientScope},
-		{`{"error":{"details":[{"reason":"PERMISSION_DENIED"}]}}`, pluginsdk.AuthExpired},
+func TestCookieAuthorization(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	const mainHash = "SAPISIDHASH 1700000000_2f2e00c79617cc231f801dcdfbcef7f8d2e43dc1"
+	const firstHash = "SAPISID1PHASH 1700000000_3cd9d0db2c031e60eea1a5f463f0f9fd05f618c5"
+	const thirdHash = "1700000000_c7dd430b9e1e7bb94ab67606d186af3c80514a4c"
+	for _, tc := range []struct{ raw, want string }{
+		{"SID=visitor", ""},
+		{"SAPISID=main; __Secure-1PAPISID=first; __Secure-3PAPISID=third", mainHash + " " + firstHash + " SAPISID3PHASH " + thirdHash},
+		{"__Secure-3PAPISID=third", "SAPISIDHASH " + thirdHash + " SAPISID3PHASH " + thirdHash},
 	} {
-		h.Transport = transport(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
-		})
-		var state pluginsdk.AuthState
-		call(t, h, "auth.submit", map[string]string{"key": oauthCredential}, &state)
-		if state.State != tc.want || state.Credential != "" || state.Persist != nil {
-			t.Fatalf("unexpected authorization result: %s", state.State)
-		}
-		var status pluginsdk.AuthStatus
-		call(t, h, "auth.status", nil, &status)
-		if status.Authenticated {
-			t.Fatal("rejected OAuth still active")
-		}
-		err := h.Call("provider.search", map[string]any{"keyword": "test", "limit": 1}, nil, nil)
-		if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != pluginsdk.CodeAuthRequired {
-			t.Fatalf("unexpected search error: %v", err)
+		if got := cookieAuthorization(tc.raw, now); got != tc.want {
+			t.Error("unexpected session authorization")
 		}
 	}
 }

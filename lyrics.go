@@ -7,8 +7,8 @@ import (
 )
 
 type queueItem struct {
-	VideoID                                string
-	Title, LongBylineText, ShortBylineText textRuns
+	VideoID                                            string
+	Title, LongBylineText, ShortBylineText, LengthText textRuns
 }
 
 type watchTab struct {
@@ -46,16 +46,13 @@ type lyricsResponse struct {
 	}
 }
 
-func (p *provider) Lyrics(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {
-	if err := validateRef(ref); err != nil {
-		return nil, err
-	}
+func (p *provider) queue(ref pluginsdk.Ref) (pluginsdk.TrackSummary, string, error) {
+	song := pluginsdk.TrackSummary{Ref: songRef(ref.ID)}
 	var next nextResponse
 	if err := p.post("next", map[string]any{"videoId": ref.ID}, &next); err != nil {
-		return nil, err
+		return song, "", err
 	}
 	var browseID string
-	var song pluginsdk.TrackSummary
 	for _, entry := range next.Contents.SingleColumnMusicWatchNextResultsRenderer.TabbedRenderer.WatchNextTabbedResultsRenderer.Tabs {
 		tab := entry.TabRenderer
 		if id := tab.Endpoint.BrowseEndpoint.BrowseID; strings.HasPrefix(id, "MPLYt") {
@@ -65,6 +62,7 @@ func (p *provider) Lyrics(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.L
 			item := row.PlaylistPanelVideoRenderer
 			if item.VideoID == ref.ID {
 				song.Title = item.Title.text()
+				song.DurationMS = durationMS(item.LengthText.text())
 				item.LongBylineText.credits(&song)
 				if len(song.Artists) == 0 {
 					item.ShortBylineText.credits(&song)
@@ -72,6 +70,17 @@ func (p *provider) Lyrics(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.L
 				break
 			}
 		}
+	}
+	return song, browseID, nil
+}
+
+func (p *provider) Lyrics(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {
+	if err := validateRef(ref); err != nil {
+		return nil, err
+	}
+	song, browseID, err := p.queue(ref)
+	if err != nil {
+		return nil, err
 	}
 	missing := pluginsdk.Fail(pluginsdk.CodeNotFound, "YouTube Music未提供歌词")
 	if browseID == "" {
@@ -87,7 +96,7 @@ func (p *provider) Lyrics(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.L
 			continue
 		}
 		if song.Title == "" {
-			meta, err := p.Metadata(c, ref)
+			meta, err := p.playerMetadata(ref)
 			if err != nil {
 				return nil, err
 			}

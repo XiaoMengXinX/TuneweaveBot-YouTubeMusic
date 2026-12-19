@@ -93,6 +93,9 @@ func TestMetadataAndResolve(t *testing.T) {
             {"mimeType":"audio/webm","url":"https://r.googlevideo.com/opus","bitrate":320000}
         ]}`
 	h := fakeAPI(t, func(endpoint string, payload map[string]any) string {
+		if endpoint == "next" {
+			return "{}"
+		}
 		if endpoint != "player" || payload["videoId"] != songID {
 			t.Fatalf("unexpected request %s", endpoint)
 		}
@@ -144,6 +147,8 @@ func TestLyrics(t *testing.T) {
                 ]}}}}}},
                 {"tabRenderer":{"endpoint":{"browseEndpoint":{"browseId":"MPLYt_test"}}}}
             ]}}}}}`
+		case "player":
+			return `{` + playerDetails + `}`
 		case "browse":
 			if payload["browseId"] != "MPLYt_test" {
 				t.Fatal("wrong lyrics tab")
@@ -153,6 +158,11 @@ func TestLyrics(t *testing.T) {
 		t.Fatalf("unexpected endpoint %s", endpoint)
 		return ""
 	})
+	var meta struct{ Track pluginsdk.TrackSummary }
+	call(t, h, "provider.metadata", input, &meta)
+	if meta.Track.DurationMS != 123000 || meta.Track.Album != "Album" || !slices.Equal(meta.Track.Artists, []string{"A"}) {
+		t.Fatalf("incomplete metadata: %+v", meta)
+	}
 	var l pluginsdk.Lyric
 	call(t, h, "provider.lyrics", input, &l)
 	if l.Title != "Song" || l.Album != "Album" || !slices.Equal(l.Artists, []string{"A"}) || l.LRC != "first\nsecond" {
@@ -165,17 +175,30 @@ func TestLyrics(t *testing.T) {
 	}
 }
 
-func TestPlayerAccessErrors(t *testing.T) {
-	response := `{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The page needs to be reloaded."},` + playerDetails + `}`
+func TestPlayerLoginRequired(t *testing.T) {
+	response := `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you’re not a bot"}}`
 	h := fakeAPI(t, func(_ string, _ map[string]any) string { return response })
-	var out resolved
-	call(t, h, "provider.resolve", input, &out)
-	if out.NoAudio == nil || !strings.Contains(out.NoAudio.Reason, "重新加载") || out.Track == nil || out.Track.AudioURL != "" {
-		t.Fatal("missing reload diagnostic")
-	}
-	response = `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you’re not a bot"}}`
 	err := h.Call("provider.resolve", input, nil, nil)
 	if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != pluginsdk.CodeAuthRequired {
 		t.Fatalf("login required: %v", err)
+	}
+}
+
+func TestQueueMetadata(t *testing.T) {
+	h := fakeAPI(t, func(endpoint string, payload map[string]any) string {
+		if endpoint != "next" || payload["videoId"] != songID {
+			t.Fatal(endpoint)
+		}
+		return `{"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[
+            {"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[
+                {"playlistPanelVideoRenderer":{"videoId":"lmnopqrstuv","title":{"simpleText":"Wrong"}}},
+                {"playlistPanelVideoRenderer":{"videoId":"abcdefghijk","title":{"simpleText":"Song"},"lengthText":{"simpleText":"3:33"},"longBylineText":{"simpleText":"Artist • 1.8B views • 19M likes"}}}
+            ]}}}}}}
+        ]}}}}}`
+	})
+	var meta struct{ Track pluginsdk.TrackSummary }
+	call(t, h, "provider.metadata", input, &meta)
+	if meta.Track.ID != songID || meta.Track.Title != "Song" || meta.Track.DurationMS != 213000 || meta.Track.Album != "" || !slices.Equal(meta.Track.Artists, []string{"Artist"}) {
+		t.Fatalf("queue metadata %+v", meta)
 	}
 }

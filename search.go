@@ -59,7 +59,10 @@ func (r textRuns) credits(song *pluginsdk.TrackSummary) {
 			fields = fields[:len(fields)-1]
 		}
 		if len(fields) > 1 && song.Album == "" {
-			song.Album = strings.TrimSpace(fields[1])
+			album := strings.TrimSpace(fields[1])
+			if !strings.HasSuffix(album, " views") && !strings.HasSuffix(album, " view") && !strings.HasSuffix(album, " plays") {
+				song.Album = album
+			}
 		}
 	}
 }

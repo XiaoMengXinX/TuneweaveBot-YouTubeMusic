@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"mime"
 	"net/url"
 	"strconv"
@@ -29,29 +30,18 @@ type playerResponse struct {
 }
 
 func (p *provider) player(ref pluginsdk.Ref) (*playerResponse, error) {
-	if err := validateRef(ref); err != nil {
-		return nil, err
-	}
 	var result playerResponse
 	if err := p.post("player", map[string]any{"videoId": ref.ID}, &result); err != nil {
 		return nil, err
 	}
 	details := result.VideoDetails
 	if details.VideoID != ref.ID || strings.TrimSpace(details.Title) == "" {
-		if result.needsAuth() {
+		if result.PlayabilityStatus.Status == "LOGIN_REQUIRED" {
 			return nil, pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube Music要求登录或验证")
 		}
 		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "YouTube Music未返回该歌曲的元数据")
 	}
 	return &result, nil
-}
-
-func (r *playerResponse) needsAuth() bool {
-	switch r.PlayabilityStatus.Status {
-	case "LOGIN_REQUIRED", "AGE_CHECK_REQUIRED", "CONTENT_CHECK_REQUIRED":
-		return true
-	}
-	return false
 }
 
 func (r *playerResponse) summary() pluginsdk.TrackSummary {
@@ -65,6 +55,28 @@ func (r *playerResponse) summary() pluginsdk.TrackSummary {
 }
 
 func (p *provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
+	if err := validateRef(ref); err != nil {
+		return nil, err
+	}
+	song, _, err := p.queue(ref)
+	if e, ok := errors.AsType[*pluginsdk.Error](err); ok && (e.Code == pluginsdk.CodeRateLimited || e.Code == pluginsdk.CodeAuthRequired) {
+		return nil, err
+	}
+	if song.Title == "" {
+		return p.playerMetadata(ref)
+	}
+	if len(song.Artists) == 0 || song.DurationMS == 0 {
+		if meta, err := p.playerMetadata(ref); err == nil {
+			if len(song.Artists) == 0 {
+				song.Artists = meta.Artists
+			}
+			song.DurationMS = cmp.Or(song.DurationMS, meta.DurationMS)
+		}
+	}
+	return &song, nil
+}
+
+func (p *provider) playerMetadata(ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
 	result, err := p.player(ref)
 	if err != nil {
 		return nil, err
@@ -74,6 +86,9 @@ func (p *provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk
 }
 
 func (p *provider) Resolve(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
+	if err := validateRef(ref); err != nil {
+		return nil, err
+	}
 	result, err := p.player(ref)
 	if err != nil {
 		return nil, err
@@ -92,25 +107,52 @@ func (p *provider) Resolve(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 			area = a
 		}
 	}
-	if result.needsAuth() {
-		return track, &pluginsdk.NoAudio{Reason: "YouTube Music要求登录或验证后才能播放"}
-	}
-	if status := result.PlayabilityStatus; status.Status != "OK" {
-		if status.Reason == "The page needs to be reloaded." {
-			return track, &pluginsdk.NoAudio{Reason: "YouTube Music要求重新加载播放页面，未提供音频直链"}
+	if result.reloadRequested() && len(result.StreamingData.LicenseInfos) == 0 {
+		alt, err := p.publicPlayer(ref.ID)
+		if err != nil {
+			if e, ok := errors.AsType[*pluginsdk.Error](err); ok {
+				switch e.Code {
+				case pluginsdk.CodeRateLimited:
+					return nil, err
+				case pluginsdk.CodeAuthRequired:
+					return track, &pluginsdk.NoAudio{Reason: "YouTube公开播放器拒绝访问"}
+				}
+			}
+			return track, &pluginsdk.NoAudio{Reason: "YouTube公开播放器请求失败"}
 		}
-		return track, &pluginsdk.NoAudio{Reason: "YouTube Music当前不允许播放这首歌"}
+		if alt != nil {
+			result = alt
+		}
 	}
-	streams := result.StreamingData
-	if len(streams.LicenseInfos) > 0 {
-		return track, &pluginsdk.NoAudio{Reason: "YouTube Music要求播放许可"}
+	if reason := result.audio(track); reason != "" {
+		return track, &pluginsdk.NoAudio{Reason: reason}
 	}
+	return track, nil
+}
+
+func (r *playerResponse) audio(track *pluginsdk.Track) string {
+	switch status := r.PlayabilityStatus; {
+	case status.Status == "AGE_CHECK_REQUIRED" || status.Status == "AGE_VERIFICATION_REQUIRED":
+		return "YouTube要求验证账号年龄"
+	case status.Status == "LOGIN_REQUIRED" || status.Status == "CONTENT_CHECK_REQUIRED":
+		return "YouTube要求登录或验证后才能播放"
+	case len(r.StreamingData.LicenseInfos) > 0:
+		return "YouTube Music要求播放许可"
+	case r.reloadRequested():
+		return "YouTube Music要求重新加载播放页面，未提供音频直链"
+	case status.Status != "OK":
+		if strings.Contains(status.Reason, "not available in your country") {
+			return "当前地区无法播放这首歌"
+		}
+		return "YouTube Music当前不允许播放这首歌"
+	}
+	streams := r.StreamingData
 	selectAudio(track, streams.AdaptiveFormats)
 	selectAudio(track, streams.Formats)
 	if track.AudioURL == "" {
-		return track, &pluginsdk.NoAudio{Reason: "YouTube Music未提供可直接下载的未加密音频"}
+		return "YouTube Music未提供可直接下载的未加密音频"
 	}
-	return track, nil
+	return ""
 }
 
 func selectAudio(track *pluginsdk.Track, formats []audioFormat) {
