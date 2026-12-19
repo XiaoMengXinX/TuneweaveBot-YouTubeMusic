@@ -1,6 +1,6 @@
 module github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/XiaoMengXinX/TuneweaveBot/pluginsdk v0.0.0-20261219173141-f4c367787fb1
@@ -8,8 +8,8 @@ require (
 )
 
 require (
-	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
-	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
-	github.com/google/pprof v0.0.0-20230207041349-798e818bf904 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	github.com/dlclark/regexp2/v2 v2.15.0 // indirect
+	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
+	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
