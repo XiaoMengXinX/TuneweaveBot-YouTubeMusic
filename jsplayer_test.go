@@ -19,8 +19,14 @@ func TestAnalyzeSpanLexerEdges(t *testing.T) {
 		{"regex after function star", `function* f(a){return a / 2}/["']/.test(y);`, []string{"y"}},
 		{"destructuring and spread", `const [a,b]=helper;const {x}=g.dep;fn(...dep);`, []string{"helper", "g", "fn", "dep"}},
 		{"template comma expression", "var x=`${a(),dep}`;", []string{"a", "dep"}},
-		{"for in destructuring", `for(const [a] in obj) use(obj);`, []string{"obj", "use"}},
+		{"for in destructuring", `for(const [a] in obj) use(a);`, []string{"obj", "use"}},
+		{"for of destructuring", `for(const {a} of obj) use(a);`, []string{"obj", "use"}},
 		{"regex after block and class", `{a();}/["']/.test(x);class C{}/["']/.test(y);`, []string{"x", "y"}},
+		{"class extends member and array and call", `class C extends g.Base {}/["']/.test(x);class D extends a[0] {}/["']/.test(y);class E extends fn("x") {}/["']/.test(z);`, []string{"x", "y", "z"}},
+		{"object class key does not poison following braces", `var o={class:a,b:{c:1}/2,dep:foo};`, []string{"a", "foo"}},
+		{"labeled block regex", `L: {a();}/["']/.test(x);`, []string{"x"}},
+		{"case block regex", `switch(v){case 1:{a();}/["']/.test(x);}`, []string{"x"}},
+		{"arrow body inner block regex", `var f=()=>{ {a();}/["']/.test(x); };`, []string{"x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refs, members := analyzeSpan([]byte(tc.code), jsStmt{start: 0, end: len(tc.code)})
@@ -187,6 +193,31 @@ func TestCompoundStatementBoundaries(t *testing.T) {
 			[]string{`{a();}`, `(x=1);`, `var y=2;`},
 		},
 		{
+			"do object body consumed before next statement",
+			`if (a) do x = { b: 1 } while (c); (y = 2); var z = 3;`,
+			[]string{`if (a) do x = { b: 1 } while (c);`, `(y = 2);`, `var z = 3;`},
+		},
+		{
+			"labeled block inside if does not swallow next statement",
+			`if (a) L: { b(); } (x = 1); var y = 2;`,
+			[]string{`if (a) L: { b(); }`, `(x = 1);`, `var y = 2;`},
+		},
+		{
+			"top-level labeled block does not swallow next statement",
+			`L: { b(); } (x = 1); var y = 2;`,
+			[]string{`L: { b(); }`, `(x = 1);`, `var y = 2;`},
+		},
+		{
+			"async function declaration does not swallow next statement",
+			`async function f(){} var y=1;`,
+			[]string{`async function f(){}`, `var y=1;`},
+		},
+		{
+			"labeled async function declaration does not swallow next statement",
+			`L: async function f(){} var y=1;`,
+			[]string{`L: async function f(){}`, `var y=1;`},
+		},
+		{
 			"template statement keeps opening backtick",
 			"`p${b}q`; var y=1;",
 			[]string{"`p${b}q`;", `var y=1;`},
@@ -221,5 +252,28 @@ func TestTemplateCommaDoesNotBecomeDeclarator(t *testing.T) {
 	}
 	if text := strings.TrimSpace(string(src[stmt.start:stmt.end])); text != "var x=`${a(),dep}`;" {
 		t.Fatalf("statement = %q", text)
+	}
+}
+
+func TestOptionalChainLexingEdges(t *testing.T) {
+	src := []byte(`a?.5:1`)
+	lex := newJSLexer(src, 0, len(src))
+	want := []string{"a", "?", ".5", ":", "1"}
+	for _, expected := range want {
+		tok := lex.next()
+		if got := string(src[tok.start:tok.end]); got != expected {
+			t.Fatalf("token = %q, want %q (kind=%d)", got, expected, tok.kind)
+		}
+	}
+	if tok := lex.next(); tok.kind != tokEOF {
+		t.Fatalf("unexpected trailing token %q", src[tok.start:tok.end])
+	}
+
+	refs, members := analyzeSpan([]byte(`var x=g?.foo;`), jsStmt{start: 0, end: len(`var x=g?.foo;`)})
+	if _, ok := members["g.foo"]; !ok {
+		t.Fatalf("missing optional member in %v", members)
+	}
+	if _, ok := refs["foo"]; ok {
+		t.Fatalf("property foo recorded as ref: %v", refs)
 	}
 }
