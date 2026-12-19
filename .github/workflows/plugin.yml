@@ -1,0 +1,71 @@
+name: Plugin
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: |
+          GOOS=wasip1 GOARCH=wasm go vet ./...
+          go test -race ./...
+      - name: Build
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            export RELEASE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download"
+          fi
+          ./build.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: youtubemusic
+          path: |
+            dist/youtubemusic.wasm.gz
+            dist/version.json
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: youtubemusic-release
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: youtubemusic
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          jq -e '.commit == env.GITHUB_SHA and ("v" + .version) == env.GITHUB_REF_NAME' version.json >/dev/null || {
+            echo "::error::Plugin version or commit does not match $GITHUB_REF_NAME ($GITHUB_SHA)"
+            exit 1
+          }
+          jq -er '"\(.sha256)  youtubemusic.wasm.gz"' version.json | sha256sum -c -
+          # 补发旧版本时，保留最高稳定版的下载入口。
+          versions=$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))')
+          newest=$(printf '%s\n' "$versions" "$GITHUB_REF_NAME" | sort -V | tail -1)
+          latest=false
+          if [[ "$GITHUB_REF_NAME" == "$newest" ]]; then latest=true; fi
+          gh release create "$GITHUB_REF_NAME" youtubemusic.wasm.gz version.json \
+            --verify-tag --latest="$latest" --title "$GITHUB_REF_NAME" --generate-notes

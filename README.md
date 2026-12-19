@@ -2,6 +2,16 @@
 
 独立的Go WASM插件，使用TuneweaveBot的pluginsdk ABI v2。插件名为`youtubemusic`，短代码为`ytm`。
 
+## 安装
+
+在支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.10)管理面板中，打开插件页，粘贴以下地址安装并重载插件。
+
+```text
+https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/download/youtubemusic.wasm.gz
+```
+
+发布版通过[version.json](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/download/version.json)检查更新。管理员可在面板中更新，也可以在私聊中发送 `/checkupdate`。
+
 ## 使用
 
 | 命令 | 用途 |
@@ -53,7 +63,7 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 ## 构建与测试
 
-使用Go 1.26或更高版本。`go.mod`通过`replace`引用相邻主仓库的`../TuneweaveBot/pluginsdk`。在插件目录执行
+使用Go 1.26或更高版本。插件依赖的SDK版本由 `go.mod` 指定。在插件目录执行
 
 ```sh
 go test ./...
@@ -66,6 +76,10 @@ go test ./...
 TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
   go test -race ./internal/plugin -run '^TestYouTube'
 ```
+
+## 发布
+
+向 `main` 推送代码、提交PR或手动运行Plugin工作流时，GitHub Actions会运行测试并上传构建产物。发布稳定版时，更新并提交 `main.go` 中的 `pluginVersion`，再推送对应的 `vX.Y.Z` 标签。发布任务核对版本号、commit和压缩包的SHA-256后创建Release。Latest指向最高稳定版本。
 
 ## 来源与许可
 
