@@ -48,7 +48,7 @@ func TestAnalyzeSpanLexerEdges(t *testing.T) {
 		{"object shorthand method labeled block regex", `var o = { m() { L: { a(); } /["']/.test(x); } };`, []string{"a", "x"}},
 		{"switch default after ASI", "switch (v) { case 1: a()\n default: { b(); } /[\"']/.test(x); }", []string{"a", "b", "x"}},
 		{"class ASI field names", "class C {\n static class\n class\n x = { a: 1 } / 2;\n dep = foo;\n}", []string{"foo"}},
-		{"class keyword method after switch ASI", `class C { switch\n function() { {a();} /["']/.test(x); } }`, []string{"a", "x"}},
+		{"class keyword method after switch ASI", "class C { switch\n function() { {a();} /[\"']/.test(x); } }", []string{"a", "x"}},
 		{"class extends template interpolation", "class C extends tag`${{b:1}/2}` {} /[\"']/.test(x);", []string{"x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -308,5 +308,23 @@ func TestOptionalChainLexingEdges(t *testing.T) {
 	}
 	if _, ok := refs["foo"]; ok {
 		t.Fatalf("property foo recorded as ref: %v", refs)
+	}
+}
+
+func TestSwitchWordLexerContext(t *testing.T) {
+	src := []byte("class C { switch\n function() {} }")
+	lex := newJSLexer(src, 0, len(src))
+	var closeKinds []uint8
+	for {
+		tok := lex.next()
+		if tok.kind == tokEOF {
+			break
+		}
+		if tok.kind == tokPunct && tok.end-tok.start == 1 && src[tok.start] == '}' {
+			closeKinds = append(closeKinds, tok.braceKind)
+		}
+	}
+	if len(closeKinds) != 2 || closeKinds[0] != 2 || closeKinds[1] != 3 {
+		t.Fatalf("brace kinds = %v, want [2 3]", closeKinds)
 	}
 }
