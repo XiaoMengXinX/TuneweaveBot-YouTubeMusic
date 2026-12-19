@@ -1,0 +1,77 @@
+package main
+
+import (
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
+)
+
+var videoID = regexp.MustCompile(`^[a-zA-Z0-9_-]{11}$`)
+var shareLink = regexp.MustCompile(`(?i)https?://[^\s<>"'，。！？；、（）【】《》“”「」]+`)
+
+func songRef(id string) pluginsdk.Ref {
+	page := origin + "/watch?v=" + id
+	return pluginsdk.Ref{Provider: providerName, ID: id, PageURL: page, ShareText: page}
+}
+
+func (*provider) Match(_ *pluginsdk.Context, text string) (*pluginsdk.Ref, error) {
+	text = strings.TrimSpace(text)
+	if prefix, value, ok := strings.Cut(text, ":"); ok {
+		switch strings.ToLower(strings.TrimSpace(prefix)) {
+		case "ytm", "ytmusic", "youtubemusic", "yt", "youtube", "ytmsc":
+			text = strings.TrimSpace(value)
+		}
+	}
+	if videoID.MatchString(text) {
+		ref := songRef(text)
+		return &ref, nil
+	}
+	if !strings.Contains(text, "/") {
+		return nil, nil
+	}
+	links := shareLink.FindAllString(text, -1)
+	if len(links) == 0 {
+		links = []string{"https://" + text}
+	}
+	for _, raw := range links {
+		u, err := url.Parse(strings.TrimRight(raw, ".,!?;)]}"))
+		if err != nil || u.User != nil {
+			continue
+		}
+		if id := linkID(u); videoID.MatchString(id) {
+			ref := songRef(id)
+			return &ref, nil
+		}
+	}
+	return nil, nil
+}
+
+func linkID(u *url.URL) string {
+	path := strings.Trim(u.Path, "/")
+	first, rest, _ := strings.Cut(path, "/")
+	switch strings.ToLower(u.Hostname()) {
+	case "youtu.be", "www.youtu.be":
+		return first
+	case "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com":
+		switch first {
+		case "watch":
+			return u.Query().Get("v")
+		case "shorts", "embed", "v":
+			id, _, _ := strings.Cut(rest, "/")
+			return id
+		}
+	}
+	return ""
+}
+
+func validateRef(ref pluginsdk.Ref) error {
+	if ref.Sub != "" {
+		return pluginsdk.Fail(pluginsdk.CodeUnsupported, "仅支持YouTube Music单曲")
+	}
+	if !videoID.MatchString(ref.ID) {
+		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "无效的YouTube videoId")
+	}
+	return nil
+}

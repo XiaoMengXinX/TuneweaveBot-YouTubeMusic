@@ -1,0 +1,8 @@
+/dist/
+/.work/
+*.wasm
+*.wasm.gz
+/TuneweaveBot-YouTubeMusic
+/config.toml
+.env
+.DS_Store
