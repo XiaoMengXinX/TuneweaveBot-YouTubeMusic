@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ const origin = "https://music.youtube.com"
 var commitSHA, buildTime, updateURL, versionURL string
 
 type provider struct {
+	host   *pluginsdk.Context
 	client *http.Client
 	cookie string
 }
@@ -55,6 +57,7 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 	if cfg.Timeout <= 0 {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "timeout必须大于0")
 	}
+	p.host = c
 	p.client = pluginsdk.NewHTTPClient()
 	p.client.Timeout = time.Duration(cfg.Timeout) * time.Second
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -76,8 +79,31 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 }
 
 func (p *provider) post(endpoint string, payload map[string]any, result any) error {
+	return p.postLocale(endpoint, payload, "", result)
+}
+
+func (p provider) postLocale(endpoint string, payload map[string]any, locale string, result any) error {
+	if p.cookie != "" {
+		expired, found, err := p.host.KVGet("expired")
+		if err != nil {
+			return err
+		}
+		if found {
+			digest := sha256.Sum256([]byte(p.cookie))
+			if bytes.Equal(expired, digest[:]) {
+				p.cookie = ""
+			}
+		}
+	}
+	return p.musicRequest(endpoint, payload, locale, result)
+}
+
+func (p *provider) musicRequest(endpoint string, payload map[string]any, locale string, result any) error {
+	if locale == "" {
+		locale = "en"
+	}
 	return p.request(origin, endpoint, payload, map[string]string{
-		"clientName": "WEB_REMIX", "clientVersion": "1.20261213.16.00", "hl": "en", "gl": "US",
+		"clientName": "WEB_REMIX", "clientVersion": "1.20261213.16.00", "hl": locale, "gl": "US",
 	}, result)
 }
 
@@ -110,7 +136,7 @@ func (p *provider) request(base, endpoint string, payload map[string]any, client
 	if resp.StatusCode != http.StatusOK {
 		code := pluginsdk.CodeInternal
 		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
+		case http.StatusUnauthorized:
 			code = pluginsdk.CodeAuthRequired
 		case http.StatusTooManyRequests:
 			code = pluginsdk.CodeRateLimited

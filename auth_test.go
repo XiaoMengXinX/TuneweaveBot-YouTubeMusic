@@ -178,3 +178,34 @@ func TestCookieAuthorization(t *testing.T) {
 		}
 	}
 }
+
+func TestExpiredSessionUsesGuestRequests(t *testing.T) {
+	h := plugintest.New(t)
+	h.Config = map[string]string{"cookie": "SID=old"}
+	call(t, h, "init", nil, nil)
+	want := "SID=old"
+	code := 403
+	h.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Cookie") != want {
+			t.Fatalf("unexpected cookie, expected %q", want)
+		}
+		if code != 200 {
+			return &http.Response{StatusCode: code}, nil
+		}
+		return reply(guest)
+	})
+	if err := h.Call("auth.status", nil, nil, nil); err == nil || len(h.KV) != 0 {
+		t.Fatal("403 should not change the session")
+	}
+	code = 200
+	call(t, h, "auth.status", nil, nil)
+	call(t, h, "init", nil, nil)
+	want = ""
+	query := map[string]any{"keyword": "Song", "limit": 1}
+	call(t, h, "provider.search", query, nil)
+	want = "SID=old"
+	call(t, h, "auth.status", nil, nil)
+	want = "SID=new"
+	call(t, h, "auth.apply", map[string]string{"credential": want}, nil)
+	call(t, h, "provider.search", query, nil)
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
@@ -22,7 +23,7 @@ func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.A
 	if !validCookieHeader(candidate.cookie) {
 		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 	}
-	status, err := candidate.Status(c)
+	status, err := candidate.checkCookie()
 	if err != nil {
 		return nil, err
 	}
@@ -43,21 +44,33 @@ func (p *provider) Apply(c *pluginsdk.Context, credential string) error {
 		return errors.New("YouTube Music凭据保存失败")
 	}
 	p.cookie = credential
-	return nil
+	return c.KVDelete("expired")
 }
 
 // 访客也能搜索，只有服务端的登录标志能确认Cookie状态。
-func (p *provider) Status(*pluginsdk.Context) (pluginsdk.AuthStatus, error) {
+func (p *provider) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) {
 	if p.cookie == "" {
 		return pluginsdk.AuthStatus{}, nil
 	}
+	status, err := p.checkCookie()
+	if err != nil {
+		return status, err
+	}
+	if status.Authenticated {
+		return status, c.KVDelete("expired")
+	}
+	digest := sha256.Sum256([]byte(p.cookie))
+	return status, c.KVSet("expired", digest[:])
+}
+
+func (p *provider) checkCookie() (pluginsdk.AuthStatus, error) {
 	var result struct {
 		ResponseContext struct {
 			ServiceTrackingParams     []struct{ Params []struct{ Key, Value string } }
 			MainAppWebResponseContext struct{ LoggedOut *bool }
 		}
 	}
-	if err := p.post("search", map[string]any{"query": "test", "params": songsFilter}, &result); err != nil {
+	if err := p.musicRequest("search", map[string]any{"query": "test", "params": songsFilter}, "", &result); err != nil {
 		if e, ok := errors.AsType[*pluginsdk.Error](err); ok && e.Code == pluginsdk.CodeAuthRequired {
 			return pluginsdk.AuthStatus{}, nil
 		}
