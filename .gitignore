@@ -6,3 +6,6 @@
 /config.toml
 .env
 .DS_Store
+
+/go.work
+/go.work.sum

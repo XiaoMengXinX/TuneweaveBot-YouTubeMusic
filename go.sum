@@ -1,7 +1,7 @@
 github.com/Masterminds/semver/v3 v3.5.0 h1:kQceYJfbupGfZOKZQg0kou0DgAKhzDg2NZPAwZ/2OOE=
 github.com/Masterminds/semver/v3 v3.5.0/go.mod h1:4V+yj/TJE1HU9XfppCwVMZq3I84lprf4nC11bSS5beM=
-github.com/XiaoMengXinX/TuneweaveBot/pluginsdk v0.0.0-20261219115334-4d6db1f102f5 h1:moAGtN3gh+7UjU0kXLQo8BbaPLcKEPpNwUgk2xJWmE0=
-github.com/XiaoMengXinX/TuneweaveBot/pluginsdk v0.0.0-20261219115334-4d6db1f102f5/go.mod h1:cNcEq7IDA/wjcJjY76tuhNNml7SX6qIfFzAqfcNL/Lg=
+github.com/XiaoMengXinX/TuneweaveBot/pluginsdk v0.0.0-20261219173141-f4c367787fb1 h1:ADn0rg8jBnfOg4p0nYVYJEtLgjoOTTcWeRTrHem4JdU=
+github.com/XiaoMengXinX/TuneweaveBot/pluginsdk v0.0.0-20261219173141-f4c367787fb1/go.mod h1:cNcEq7IDA/wjcJjY76tuhNNml7SX6qIfFzAqfcNL/Lg=
 github.com/dlclark/regexp2/v2 v2.11.0 h1:z5uRPHav+eTVpoffDSuUP2KPS4f1ONZaPDK73S8HA0w=
 github.com/dlclark/regexp2/v2 v2.11.0/go.mod h1:avUrQvPaLz2DrFNHJF0taWAFFX2C1GMSSoeiqFjcBmU=
 github.com/dop251/goja v0.0.0-20261218234239-9cb56fad7b37 h1:QvTl/zRBmffbjLTKmlQe923iLE9Z3UnxMUPlattjgyw=
