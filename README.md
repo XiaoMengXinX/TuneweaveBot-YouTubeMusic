@@ -35,9 +35,9 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。验证失败或无法确认登录状态时保留原凭据。新实例优先读取宿主传入的`credential`，其次读取配置，配置为空时读取KV。请保护宿主配置和数据库。
 
-## Spotify备用音源
+## 备用音源
 
-同时启用支持 `auth_fallback` 的Spotify插件后，Spotify登录失效时可由YouTube Music接替搜索。指定歌曲按歌名、艺人和时长匹配。只有播放接口提供可用音频，宿主才会按YouTube Music来源上传和缓存。
+宿主可将其他 provider 的 `auth_fallback` 指向本插件。未登录时，插件仍提供搜索和按歌名、艺人、时长匹配所需的元数据；只有播放接口提供可用音频，宿主才会按本插件来源上传和缓存。
 
 ## 音频与权限
 
@@ -60,7 +60,12 @@ go test ./...
 ./build.sh
 ```
 
-测试使用pluginsdk的模拟宿主、虚构Cookie和虚构播放器脚本，可离线运行，不依赖外部JavaScript运行时或进程。脚本生成`dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz`和`dist/version.json`。宿主只需加载一个版本的插件文件。可设置`RELEASE_URL`注入压缩包与版本文件的更新地址。
+测试使用pluginsdk的模拟宿主、虚构Cookie和虚构播放器脚本，可离线运行，不依赖外部JavaScript运行时或进程。脚本生成`dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz`和`dist/version.json`。宿主只需加载一个版本的插件文件。可设置`RELEASE_URL`注入压缩包与版本文件的更新地址。将构建产物放到主仓库的插件目录后，可在主仓库运行真实WASM集成检查：
+
+```sh
+TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
+  go test -race ./internal/plugin -run '^TestYouTube'
+```
 
 ## 来源与许可
 
