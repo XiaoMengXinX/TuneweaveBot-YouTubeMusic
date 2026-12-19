@@ -52,12 +52,15 @@ func (p *provider) publicPlayer(id string) (*playerResponse, error) {
 			continue
 		}
 		if alt.PlayabilityStatus.Status == "OK" && alt.VideoDetails.VideoID == id {
-			return &alt, nil
+			if candidates, _ := alt.audioCandidates(); len(candidates) > 0 {
+				return &alt, nil
+			}
+			continue
 		}
 		if alt.reloadRequested() {
 			reload = true
 		}
-		if blocked == nil && alt.PlayabilityStatus.Status != "" {
+		if blocked == nil && alt.PlayabilityStatus.Status != "" && alt.PlayabilityStatus.Status != "OK" {
 			candidate := alt
 			blocked = &candidate
 		}

@@ -179,6 +179,28 @@ func TestCookieAuthorization(t *testing.T) {
 	}
 }
 
+func TestFailedLoginDoesNotPersistResponseCookieRotation(t *testing.T) {
+	h := plugintest.New(t)
+	h.Config = map[string]string{"cookie": "SID=old"}
+	h.KV["cookie"] = []byte("SID=old")
+	call(t, h, "init", nil, nil)
+	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Cookie") != "SID=candidate" {
+			t.Fatalf("login validation used the stored cookie: %q", req.Header.Get("Cookie"))
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Set-Cookie": {"SID=candidate-rotation; Path=/youtubei/v1; Domain=.youtube.com"}},
+			Body:       io.NopCloser(strings.NewReader(guest)),
+		}, nil
+	})
+	var state pluginsdk.AuthState
+	call(t, h, "auth.submit", map[string]string{"key": "cookie", "token": "SID=candidate"}, &state)
+	if state.State != pluginsdk.AuthExpired || string(h.KV["cookie"]) != "SID=old" || len(h.KV) != 1 {
+		t.Fatalf("failed login changed shared credentials: state=%+v kv=%v", state, h.KV)
+	}
+}
+
 func TestExpiredSessionUsesGuestRequests(t *testing.T) {
 	h := plugintest.New(t)
 	h.Config = map[string]string{"cookie": "SID=old"}

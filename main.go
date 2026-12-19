@@ -11,7 +11,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.4.2"
+const pluginVersion = "1.4.3"
 const providerName = "youtubemusic"
 const displayName = "YouTube Music"
 const origin = "https://music.youtube.com"
@@ -19,9 +19,10 @@ const origin = "https://music.youtube.com"
 var commitSHA, buildTime, updateURL, versionURL string
 
 type provider struct {
-	host   *pluginsdk.Context
-	client *http.Client
-	cookie string
+	host         *pluginsdk.Context
+	client       *http.Client
+	cookie       string
+	allowRenewal bool
 }
 
 func init() {
@@ -58,6 +59,7 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "timeout必须大于0")
 	}
 	p.host = c
+	p.allowRenewal = true
 	p.client = pluginsdk.NewHTTPClient()
 	p.client.Timeout = time.Duration(cfg.Timeout) * time.Second
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -82,8 +84,10 @@ func (p *provider) post(endpoint string, payload map[string]any, result any) err
 }
 
 func (p provider) postLocale(endpoint string, payload map[string]any, locale string, result any) error {
-	if err := p.syncCookieFromKV(); err != nil {
-		return err
+	if p.allowRenewal {
+		if err := p.syncCookieFromKV(); err != nil {
+			return err
+		}
 	}
 	if p.cookie != "" {
 		expired, found, err := p.host.KVGet("expired")
@@ -146,7 +150,7 @@ func (p *provider) request(base, endpoint string, payload map[string]any, client
 		return fmt.Errorf("YouTube Music %s请求失败", endpoint)
 	}
 	defer resp.Body.Close()
-	if base == origin {
+	if base == origin && p.allowRenewal {
 		p.mergeResponseCookies(req.URL.Path, resp)
 	}
 	if resp.StatusCode != http.StatusOK {

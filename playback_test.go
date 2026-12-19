@@ -101,6 +101,32 @@ func TestPublicPlaybackCanRecoverMissingInitialDetails(t *testing.T) {
 	}
 }
 
+func TestPublicPlaybackSkipsOKWithoutAudio(t *testing.T) {
+	h := plugintest.New(t)
+	call(t, h, "init", nil, nil)
+	var clients []string
+	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "music.youtube.com" {
+			return reply(reload)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		client := payload["context"].(map[string]any)["client"].(map[string]any)
+		clients = append(clients, client["clientName"].(string))
+		if len(clients) == 1 {
+			return reply(`{"playabilityStatus":{"status":"OK"},` + playerDetails + `}`)
+		}
+		return reply(playable)
+	})
+	var out resolved
+	call(t, h, "provider.resolve", input, &out)
+	if !slices.Equal(clients, []string{"VISIONOS", "ANDROID"}) || out.NoAudio != nil || out.Track.AudioURL == "" {
+		t.Fatalf("public client fallback = %v, result = %+v", clients, out)
+	}
+}
+
 func TestPlaybackRestrictions(t *testing.T) {
 	h := fakeAPI(t, func(_ string, _ map[string]any) string {
 		return strings.TrimSuffix(reload, "}") + `,"streamingData":{"licenseInfos":[{}]}}`

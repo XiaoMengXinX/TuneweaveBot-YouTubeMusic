@@ -19,6 +19,7 @@ func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.A
 		return nil, pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "未知的登录请求")
 	}
 	candidate := *p
+	candidate.allowRenewal = false
 	candidate.cookie = cleanCookie(token)
 	if !validCookieHeader(candidate.cookie) {
 		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
