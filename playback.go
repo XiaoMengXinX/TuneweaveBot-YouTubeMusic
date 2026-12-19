@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
@@ -15,20 +17,67 @@ func (r *playerResponse) reloadRequested() bool {
 
 const watchOrigin = "https://www.youtube.com"
 
+var publicPlayerClients = []map[string]any{
+	{"clientName": "VISIONOS", "clientVersion": "1.02", "hl": "en"},
+	{"clientName": "ANDROID", "clientVersion": "20.10.38", "androidSdkVersion": 30, "hl": "en"},
+	{"clientName": "IOS", "clientVersion": "20.10.4", "deviceModel": "iPhone14,5", "osName": "iOS", "osVersion": "17.5.1", "hl": "en"},
+}
+
 // 公开播放器只接收videoId，独立于音乐站的登录会话。
 func (p *provider) publicPlayer(id string) (*playerResponse, error) {
-	var alt playerResponse
-	err := p.request(watchOrigin, "player", map[string]any{"videoId": id}, map[string]string{"clientName": "VISIONOS", "clientVersion": "1.02", "hl": "en"}, &alt)
-	if err != nil {
-		return nil, err
+	var blocked *playerResponse
+	reload := false
+	rateLimited := false
+	authDenied := false
+	var requestErr error
+	for _, client := range publicPlayerClients {
+		var alt playerResponse
+		err := p.request(watchOrigin, "player", map[string]any{"videoId": id}, client, &alt)
+		if err != nil {
+			if e, ok := errors.AsType[*pluginsdk.Error](err); ok {
+				switch e.Code {
+				case pluginsdk.CodeRateLimited:
+					rateLimited = true
+				case pluginsdk.CodeAuthRequired:
+					authDenied = true
+				}
+				continue
+			}
+			if requestErr == nil {
+				requestErr = err
+			}
+			continue
+		}
+		if alt.VideoDetails.VideoID != "" && alt.VideoDetails.VideoID != id {
+			continue
+		}
+		if alt.PlayabilityStatus.Status == "OK" && alt.VideoDetails.VideoID == id {
+			return &alt, nil
+		}
+		if alt.reloadRequested() {
+			reload = true
+		}
+		if blocked == nil && alt.PlayabilityStatus.Status != "" {
+			candidate := alt
+			blocked = &candidate
+		}
 	}
-	if !alt.matches(id) {
+	if !reload {
+		if blocked != nil && blocked.PlayabilityStatus.Status != "OK" {
+			return blocked, nil
+		}
+		if rateLimited {
+			return nil, pluginsdk.Fail(pluginsdk.CodeRateLimited, "YouTube公开播放器限流")
+		}
+		if authDenied {
+			return nil, pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube公开播放器拒绝访问")
+		}
+		if requestErr != nil {
+			return nil, requestErr
+		}
 		return nil, nil
 	}
-	if !alt.reloadRequested() || len(alt.StreamingData.LicenseInfos) > 0 {
-		return &alt, nil
-	}
-	resp, err := p.client.Get(watchOrigin + "/watch?v=" + id)
+	resp, err := p.client.Get(watchOrigin + "/watch?v=" + url.QueryEscape(id))
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +90,9 @@ func (p *provider) publicPlayer(id string) (*playerResponse, error) {
 	case http.StatusOK:
 		if page := initialPlayer(resp.Body); page != nil && page.matches(id) {
 			return page, nil
+		}
+		if blocked != nil && blocked.PlayabilityStatus.Status != "OK" {
+			return blocked, nil
 		}
 		return nil, nil
 	default:

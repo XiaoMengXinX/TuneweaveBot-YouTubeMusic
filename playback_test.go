@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +36,7 @@ func TestPublicPlayback(t *testing.T) {
 			h := plugintest.New(t)
 			call(t, h, "init", map[string]string{"credential": "SAPISID=main"}, nil)
 			var usedPage bool
+			var publicClients []string
 			h.Transport = transport(func(req *http.Request) (*http.Response, error) {
 				if req.URL.Host == "music.youtube.com" {
 					if req.Header.Get("Cookie") == "" || req.Header.Get("Authorization") == "" {
@@ -45,6 +48,13 @@ func TestPublicPlayback(t *testing.T) {
 					t.Fatal("unexpected public request or credentials")
 				}
 				if req.Method == "POST" && req.URL.Path == "/youtubei/v1/player" {
+					var payload map[string]any
+					if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+						t.Fatal(err)
+					}
+					context := payload["context"].(map[string]any)
+					client := context["client"].(map[string]any)
+					publicClients = append(publicClients, client["clientName"].(string))
 					return reply(tc.player)
 				}
 				if req.Method != "GET" || req.URL.Path != "/watch" || req.URL.Query().Get("v") != songID {
@@ -58,6 +68,9 @@ func TestPublicPlayback(t *testing.T) {
 			if usedPage != (tc.page != "") || out.Track == nil || out.Track.ID != songID || out.Track.Title != "Song" {
 				t.Fatalf("invalid metadata or page request: %+v", out)
 			}
+			if tc.name == "page" && !slices.Equal(publicClients, []string{"VISIONOS", "ANDROID", "IOS"}) {
+				t.Fatalf("public clients = %v", publicClients)
+			}
 			if tc.reason == "" {
 				if out.NoAudio != nil || out.Track.Ext != "m4a" || out.Track.AudioURL != "https://r.googlevideo.com/audio" {
 					t.Fatal("missing public audio")
@@ -66,6 +79,25 @@ func TestPublicPlayback(t *testing.T) {
 				t.Fatalf("unexpected restriction: %v", out.NoAudio)
 			}
 		})
+	}
+}
+
+func TestPublicPlaybackCanRecoverMissingInitialDetails(t *testing.T) {
+	h := plugintest.New(t)
+	call(t, h, "init", map[string]string{"credential": "SAPISID=main"}, nil)
+	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "music.youtube.com" {
+			return reply(`{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The page needs to be reloaded."}}`)
+		}
+		if req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Origin") != "" {
+			t.Fatal("public fallback carried session credentials")
+		}
+		return reply(playable)
+	})
+	var out resolved
+	call(t, h, "provider.resolve", input, &out)
+	if out.NoAudio != nil || out.Track == nil || out.Track.Title != "Song" || out.Track.AudioURL != "https://r.googlevideo.com/audio" {
+		t.Fatalf("fallback did not recover initial details: %+v", out)
 	}
 }
 

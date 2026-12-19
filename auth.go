@@ -37,6 +37,7 @@ func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.A
 }
 
 func (p *provider) Apply(c *pluginsdk.Context, credential string) error {
+	credential = cleanCookie(credential)
 	if !validCookieHeader(credential) {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "YouTube Music Cookie格式错误")
 	}
@@ -49,6 +50,9 @@ func (p *provider) Apply(c *pluginsdk.Context, credential string) error {
 
 // 访客也能搜索，只有服务端的登录标志能确认Cookie状态。
 func (p *provider) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) {
+	if err := p.syncCookieFromKV(); err != nil {
+		return pluginsdk.AuthStatus{}, err
+	}
 	if p.cookie == "" {
 		return pluginsdk.AuthStatus{}, nil
 	}

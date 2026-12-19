@@ -39,11 +39,11 @@ timeout = 20
 
 Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout`是单次API请求的超时秒数，代理由宿主管理。
 
-管理员在私聊发送 `/login ytm`，或在面板选择YouTube Music登录。提交单行Cookie值（可带 `Cookie:` 前缀），也可以粘贴Netscape格式的cookies.txt文本。只提交YouTube相关条目。插件按域名、API路径和导入时的有效期筛选Cookie，将结果合并为单行。会话过期后需要重新提交。
+管理员在私聊发送 `/login ytm`，或在面板选择YouTube Music登录。提交单行Cookie值（可带 `Cookie:` 前缀），也可以粘贴Netscape格式的cookies.txt文本。插件统一只保留YouTube登录/会话字段，并按域名、路径和导入时的有效期筛选Netscape条目，将结果合并为单行。跟踪、偏好和访客标识字段不会进入请求。手动提交的新Cookie会广播到现有实例并写入KV。
 
 插件仅向 `https://music.youtube.com` 的API发送Cookie，禁止跟随重定向。插件使用当前时间、音乐站Origin和可用的SAPISID、第一方或第三方会话Cookie生成认证头。没有SAPISID时，可使用第三方会话Cookie补充。
 
-插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。提交验证失败时保留原凭据。已确认失效的Cookie仅用于复查，其他请求改用访客身份。普通HTTP 403不改变登录状态。新实例优先读取宿主传入的`credential`，其次读取配置，配置为空时读取KV。请保护宿主配置和数据库。
+插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。提交验证失败时保留原凭据。已确认失效的Cookie仅用于复查，其他请求改用访客身份。普通HTTP 403不改变登录状态。新实例优先读取宿主传入的`credential`，宿主重启时优先恢复KV中的最新Cookie，再使用配置中的Cookie。插件会合并`music.youtube.com`响应中的认证Cookie轮换，按`Set-Cookie`的domain、path、过期和删除属性处理，并用KV CAS避免旧实例覆盖新值。续期成功会清除过期标记。请保护宿主配置和数据库。
 
 ## 备用音源
 
@@ -55,7 +55,7 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 插件通过YouTube Music的InnerTube接口查询歌曲。元数据优先来自 `next` 的同曲队列项，缺失时再查询 `player`。歌词复用队列解析逻辑。
 
-播放时先查询音乐站的 `player`。如果它返回 `UNPLAYABLE` 并明确要求重新加载页面，且没有播放许可要求，插件会匿名查询同一videoId的YouTube公开播放器。公开播放器也要求重载时，插件从播放页读取初始播放器响应。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
+播放时先查询音乐站的 `player`。如果它返回 `UNPLAYABLE` 并明确要求重新加载页面，且没有播放许可要求，插件会匿名依次尝试`VISIONOS`、`ANDROID`和`IOS`公开播放器客户端，并校验返回的videoId、播放状态、音频格式和直链。公开播放器也要求重载时，插件从播放页读取初始播放器响应。公开请求不携带Cookie、Authorization或X-Origin，也禁止跟随重定向。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
 
 登录后音乐站的播放器可能返回状态 `OK`，但音频格式只提供 `signatureCipher`。插件从 `https://www.youtube.com/iframe_api` 读取当前播放器版本，下载对应的 `base.js`，在纯 Go 的 `goja` 运行时中执行裁剪出的签名和 `n` 参数求解代码。裁剪只保留播放器初始化、URL 包装和相关辅助函数，结果按播放器版本缓存在插件KV；版本变化、缓存缺失或无法执行时重新生成。读取播放器脚本的请求不携带Cookie、Authorization或X-Origin。
 

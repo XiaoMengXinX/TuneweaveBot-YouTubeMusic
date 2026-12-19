@@ -11,7 +11,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.4.1"
+const pluginVersion = "1.4.2"
 const providerName = "youtubemusic"
 const displayName = "YouTube Music"
 const origin = "https://music.youtube.com"
@@ -61,15 +61,14 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 	p.client = pluginsdk.NewHTTPClient()
 	p.client.Timeout = time.Duration(cfg.Timeout) * time.Second
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if credential == "" {
-		credential = cfg.Cookie
+	saved, found, err := c.KVGet("cookie")
+	if err != nil {
+		return err
 	}
-	if credential == "" {
-		saved, _, err := c.KVGet("cookie")
-		if err != nil {
-			return err
-		}
+	if found {
 		credential = string(saved)
+	} else if credential == "" {
+		credential = cfg.Cookie
 	}
 	p.cookie = cleanCookie(credential)
 	if credential != "" && !validCookieHeader(p.cookie) {
@@ -83,6 +82,9 @@ func (p *provider) post(endpoint string, payload map[string]any, result any) err
 }
 
 func (p provider) postLocale(endpoint string, payload map[string]any, locale string, result any) error {
+	if err := p.syncCookieFromKV(); err != nil {
+		return err
+	}
 	if p.cookie != "" {
 		expired, found, err := p.host.KVGet("expired")
 		if err != nil {
@@ -98,16 +100,27 @@ func (p provider) postLocale(endpoint string, payload map[string]any, locale str
 	return p.musicRequest(endpoint, payload, locale, result)
 }
 
+func (p *provider) syncCookieFromKV() error {
+	saved, found, err := p.host.KVGet("cookie")
+	if err != nil {
+		return err
+	}
+	if found {
+		p.cookie = cleanCookie(string(saved))
+	}
+	return nil
+}
+
 func (p *provider) musicRequest(endpoint string, payload map[string]any, locale string, result any) error {
 	if locale == "" {
 		locale = "en"
 	}
-	return p.request(origin, endpoint, payload, map[string]string{
+	return p.request(origin, endpoint, payload, map[string]any{
 		"clientName": "WEB_REMIX", "clientVersion": "1.20261213.16.00", "hl": locale, "gl": "US",
 	}, result)
 }
 
-func (p *provider) request(base, endpoint string, payload map[string]any, client map[string]string, result any) error {
+func (p *provider) request(base, endpoint string, payload map[string]any, client map[string]any, result any) error {
 	payload["context"] = map[string]any{"client": client}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -133,11 +146,18 @@ func (p *provider) request(base, endpoint string, payload map[string]any, client
 		return fmt.Errorf("YouTube Music %s请求失败", endpoint)
 	}
 	defer resp.Body.Close()
+	if base == origin {
+		p.mergeResponseCookies(req.URL.Path, resp)
+	}
 	if resp.StatusCode != http.StatusOK {
 		code := pluginsdk.CodeInternal
 		switch resp.StatusCode {
 		case http.StatusUnauthorized:
 			code = pluginsdk.CodeAuthRequired
+		case http.StatusForbidden:
+			if base == watchOrigin {
+				code = pluginsdk.CodeAuthRequired
+			}
 		case http.StatusTooManyRequests:
 			code = pluginsdk.CodeRateLimited
 		case http.StatusNotFound:

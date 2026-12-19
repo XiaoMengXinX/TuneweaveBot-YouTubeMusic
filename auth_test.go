@@ -36,7 +36,7 @@ func TestCookieLogin(t *testing.T) {
 	expected := "SID=config"
 	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Scheme != "https" || req.URL.Host != "music.youtube.com" || req.Header.Get("Cookie") != expected {
-			t.Fatal("unexpected Cookie or destination")
+			t.Fatalf("unexpected Cookie or destination: %q want %q", req.Header.Get("Cookie"), expected)
 		}
 		return reply(signedIn)
 	})
@@ -59,10 +59,10 @@ func TestCookieLogin(t *testing.T) {
 		}
 	}
 	const candidate = "SID=new; PREF=hl=en"
-	expected = candidate
+	expected = "SID=new"
 	var state pluginsdk.AuthState
 	call(t, h, "auth.submit", map[string]string{"key": "cookie", "token": " Cookie: " + candidate + ";"}, &state)
-	if state.State != pluginsdk.AuthSuccess || state.Credential != candidate || state.Persist == nil || state.Persist.Section != "youtubemusic" || state.Persist.Key != "cookie" {
+	if state.State != pluginsdk.AuthSuccess || state.Credential != "SID=new" || state.Persist == nil || state.Persist.Section != "youtubemusic" || state.Persist.Key != "cookie" {
 		t.Fatal("missing login or persist data")
 	}
 	checkActive("SID=config")
@@ -70,17 +70,17 @@ func TestCookieLogin(t *testing.T) {
 		t.Fatal("submit wrote credentials before apply")
 	}
 	call(t, h, "auth.apply", map[string]string{"credential": state.Credential}, nil)
-	checkActive(candidate)
-	if string(h.KV["cookie"]) != candidate {
+	checkActive("SID=new")
+	if string(h.KV["cookie"]) != "SID=new" {
 		t.Fatal("missing saved credential")
 	}
 	call(t, h, "init", map[string]string{"credential": "SID=replayed"}, nil)
-	checkActive("SID=replayed")
+	checkActive("SID=new")
 	call(t, h, "init", nil, nil)
-	checkActive("SID=config")
+	checkActive("SID=new")
 	h.Config = nil
 	call(t, h, "init", nil, nil)
-	checkActive(candidate)
+	checkActive("SID=new")
 }
 
 func TestFailedLoginKeepsCookie(t *testing.T) {

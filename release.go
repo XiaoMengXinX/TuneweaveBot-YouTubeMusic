@@ -25,7 +25,7 @@ func (p *provider) Release(_ *pluginsdk.Context, ref pluginsdk.Ref, _ string) (*
 			}
 		}
 	}
-	err := p.request(watchOrigin, "player", map[string]any{"videoId": ref.ID}, map[string]string{"clientName": "WEB", "clientVersion": "2.20261213.00.00", "hl": "en"}, &result)
+	err := p.request(watchOrigin, "player", map[string]any{"videoId": ref.ID}, map[string]any{"clientName": "WEB", "clientVersion": "2.20261213.00.00", "hl": "en"}, &result)
 	if err != nil {
 		return nil, err
 	}

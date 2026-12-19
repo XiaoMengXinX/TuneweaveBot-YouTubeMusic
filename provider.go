@@ -104,8 +104,14 @@ func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 	if err := p.post("player", map[string]any{"videoId": ref.ID}, result); err != nil {
 		return nil, err
 	}
-	if err := result.validate(ref); err != nil {
-		return nil, err
+	canFallback := result.reloadRequested() && len(result.StreamingData.LicenseInfos) == 0
+	if result.VideoDetails.VideoID != "" && result.VideoDetails.VideoID != ref.ID {
+		return nil, result.validate(ref)
+	}
+	if !canFallback {
+		if err := result.validate(ref); err != nil {
+			return nil, err
+		}
 	}
 	song := result.summary()
 	track := &pluginsdk.Track{
@@ -121,7 +127,7 @@ func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 			area = a
 		}
 	}
-	if result.reloadRequested() && len(result.StreamingData.LicenseInfos) == 0 {
+	if canFallback {
 		alt, err := p.publicPlayer(ref.ID)
 		if err != nil {
 			if e, ok := errors.AsType[*pluginsdk.Error](err); ok {
@@ -136,6 +142,10 @@ func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 		}
 		if alt != nil {
 			result = alt
+			if track.Title == "" && result.VideoDetails.VideoID == ref.ID {
+				song = result.summary()
+				track.Title, track.Artists, track.DurationMS = song.Title, song.Artists, song.DurationMS
+			}
 		}
 	}
 	reason, err := p.audio(c, result, track)
