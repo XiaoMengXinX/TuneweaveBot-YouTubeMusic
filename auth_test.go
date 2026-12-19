@@ -132,3 +132,37 @@ func TestFailedLoginKeepsCookie(t *testing.T) {
 		t.Fatal("empty apply overwrote credential")
 	}
 }
+
+func TestOAuthLogin(t *testing.T) {
+	h := plugintest.New(t)
+	h.KV["cookie"] = []byte("SID=active")
+	call(t, h, "init", nil, nil)
+	oauth := true
+	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		auth, cookie := req.Header.Get("Authorization"), req.Header.Get("Cookie")
+		if oauth {
+			if auth != "Tuneweave YouTube" || cookie != "" {
+				t.Fatal("expected only the host authorization marker")
+			}
+		} else if cookie != "SID=active" || auth != "" {
+			t.Fatal("lost active Cookie")
+		}
+		return reply(signedIn)
+	})
+	var state pluginsdk.AuthState
+	call(t, h, "auth.submit", map[string]string{"key": oauthCredential}, &state)
+	if state.State != pluginsdk.AuthSuccess || state.Persist != nil || state.Credential != "" {
+		t.Fatal("unexpected OAuth validation result")
+	}
+	oauth = false
+	var status pluginsdk.AuthStatus
+	call(t, h, "auth.status", nil, &status)
+	oauth = true
+	for _, action := range []string{"auth.apply", "init"} {
+		call(t, h, action, map[string]string{"credential": oauthCredential}, nil)
+		call(t, h, "auth.status", nil, &status)
+		if !status.Authenticated || string(h.KV["cookie"]) != "SID=active" {
+			t.Fatal("OAuth login lost or overwrote Cookie")
+		}
+	}
+}

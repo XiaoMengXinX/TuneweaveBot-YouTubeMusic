@@ -8,6 +8,8 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
+const oauthCredential = "oauth:youtube"
+
 func (*provider) Begin(*pluginsdk.Context, string) (*pluginsdk.AuthChallenge, error) {
 	return &pluginsdk.AuthChallenge{
 		Type: pluginsdk.AuthToken, Key: "cookie",
@@ -32,13 +34,18 @@ func validCookieHeader(raw string) bool {
 }
 
 func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.AuthState, error) {
-	if key != "cookie" {
-		return nil, pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "未知的登录请求")
-	}
 	candidate := *p
-	candidate.cookie = cleanCookie(token)
-	if !validCookieHeader(candidate.cookie) {
-		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
+	switch key {
+	case "cookie":
+		candidate.oauth = false
+		candidate.cookie = cleanCookie(token)
+		if !validCookieHeader(candidate.cookie) {
+			return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
+		}
+	case oauthCredential:
+		candidate.oauth, candidate.cookie = true, ""
+	default:
+		return nil, pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "未知的登录请求")
 	}
 	status, err := candidate.Status(c)
 	if err != nil {
@@ -47,6 +54,9 @@ func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.A
 	if !status.Authenticated {
 		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 	}
+	if candidate.oauth {
+		return &pluginsdk.AuthState{State: pluginsdk.AuthSuccess}, nil
+	}
 	return &pluginsdk.AuthState{
 		State: pluginsdk.AuthSuccess, Credential: candidate.cookie,
 		Persist: &pluginsdk.Persist{Section: providerName, Key: "cookie"},
@@ -54,6 +64,10 @@ func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.A
 }
 
 func (p *provider) Apply(c *pluginsdk.Context, credential string) error {
+	if credential == oauthCredential {
+		p.oauth, p.cookie = true, ""
+		return nil
+	}
 	if !validCookieHeader(credential) {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "YouTube Music Cookie格式错误")
 	}
@@ -61,12 +75,13 @@ func (p *provider) Apply(c *pluginsdk.Context, credential string) error {
 		return errors.New("YouTube Music凭据保存失败")
 	}
 	p.cookie = credential
+	p.oauth = false
 	return nil
 }
 
-// 访客也能搜索，只有服务端的登录标志能确认Cookie状态。
+// 访客也能搜索，只有服务端的登录标志能确认凭据有效。
 func (p *provider) Status(*pluginsdk.Context) (pluginsdk.AuthStatus, error) {
-	if p.cookie == "" {
+	if !p.oauth && p.cookie == "" {
 		return pluginsdk.AuthStatus{}, nil
 	}
 	var result struct {

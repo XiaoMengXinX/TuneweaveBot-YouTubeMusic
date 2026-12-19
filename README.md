@@ -10,7 +10,9 @@
 | `/ytmusic https://music.youtube.com/watch?v=NPdgPZ0u3zQ` | 按单曲链接点歌 |
 | `/search ytm 关键词` | 查看搜索结果 |
 | `/lyric ytm lYBUbBu4W08` | 获取纯文本歌词 |
-| `/login ytm` 或 `/login ytm token` | 通过宿主提交Cookie |
+| `/login ytm` | 已配置Google OAuth时打开授权链接，其他情况提交Cookie |
+| `/login ytm oauth` | 使用Google授权 |
+| `/login ytm token` | 提交Cookie |
 
 匹配器识别YouTube Music和YouTube的watch、shorts、embed、v链接、youtu.be短链、11位videoId及带有`ytm:`等前缀的单曲引用。watch链接带有list参数时仍按单曲处理。SDK的Match没有群聊上下文，普通YouTube链接和裸ID也会参与匹配。
 
@@ -27,7 +29,19 @@ cookie = ""
 timeout = 20
 ```
 
-Cookie为空时使用访客模式。`timeout`是单次API请求的超时秒数，代理由宿主管理。只在可信的私密会话或管理面板提交有权使用的Cookie。输入单行Cookie值，可带`Cookie:`前缀。Cookie只随发往`https://music.youtube.com`的API请求发送，插件禁止跟随重定向。
+### Google OAuth
+
+使用支持YouTube OAuth的宿主和1.1.0或更新的插件。在[Google Cloud](https://console.cloud.google.com/auth/clients)启用YouTube Data API v3，配置授权页面并创建Web应用客户端。如果应用处于外部测试阶段，需将登录账号加入测试用户。此阶段Google签发的刷新令牌通常在7天后失效，需要重新授权。
+
+在客户端登记回调地址 `https://panel.example.org/oauth/youtube/callback`，将域名换成面板的实际域名。回调使用面板的协议、域名和端口，从网站根路径开始。反向代理需要把该路径转发到宿主，避免记录包含授权码的查询参数。
+
+在宿主已有的 `[webapp]` 配置段设置 `url` 和 `youtube_client_id`，通过环境变量 `TUNEWEAVE_WEBAPP_YOUTUBE_CLIENT_SECRET` 或配置项 `youtube_client_secret` 提供客户端密钥。重启后在管理面板发起登录，或发送 `/login ytm oauth`，在3分钟内完成Google授权。
+
+宿主请求 `youtube.readonly` 权限，先验证YouTube Data API，再确认YouTube Music返回已登录状态。验证成功后宿主将令牌存入SQLite，并在请求时自动续期。插件只接收登录方式标记。授权被撤销且刷新返回 `invalid_grant` 后，宿主清除令牌，当前实例恢复访客请求。重新启动时，如没有可用的OAuth令牌，插件仍会读取已有Cookie。
+
+### Cookie
+
+通过 `/login ytm token` 验证并应用Cookie后，宿主删除当前客户端保存的OAuth令牌。两种凭据都为空时使用访客模式。`timeout`是单次API请求的超时秒数，代理由宿主管理。只在可信的私密会话或管理面板提交有权使用的Cookie。输入单行Cookie值，可带`Cookie:`前缀。Cookie只随发往`https://music.youtube.com`的API请求发送，插件禁止跟随重定向。
 
 插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。验证失败或无法确认登录状态时保留原凭据。新实例优先读取宿主传入的`credential`，其次读取配置，配置为空时读取KV。请保护宿主配置和数据库。
 

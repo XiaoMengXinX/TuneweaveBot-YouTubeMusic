@@ -10,7 +10,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.0.0"
+const pluginVersion = "1.1.0"
 const providerName = "youtubemusic"
 const displayName = "YouTube Music"
 const origin = "https://music.youtube.com"
@@ -20,13 +20,15 @@ var commitSHA, buildTime, updateURL, versionURL string
 type provider struct {
 	client *http.Client
 	cookie string
+	oauth  bool
 }
 
 func init() {
 	p := &provider{}
 	pluginsdk.Register(pluginsdk.Plugin{
 		Manifest: pluginsdk.Manifest{
-			Name: providerName, DisplayName: displayName, Code: "ytm",
+			YouTubeOAuth: true,
+			Name:         providerName, DisplayName: displayName, Code: "ytm",
 			Version: pluginVersion, Commit: commitSHA, BuildTime: buildTime,
 			UpdateURL: updateURL, VersionURL: versionURL,
 			Commands:         []pluginsdk.Command{{Name: "ytmusic", Description: "使用YouTube Music点歌"}},
@@ -34,7 +36,7 @@ func init() {
 			HTTPAllowedHosts: []string{"music.youtube.com"},
 			DefaultTagFormat: pluginsdk.TagFormatID3,
 			ConfigSchema: []pluginsdk.ConfigField{
-				{Key: "cookie", Type: "string", Secret: true, Default: "", Comment: "YouTube Music Cookie，留空使用访客模式"},
+				{Key: "cookie", Type: "string", Secret: true, Default: "", Comment: "YouTube Music Cookie，未启用OAuth且留空时使用访客模式"},
 				{Key: "timeout", Type: "int", Default: 20, Comment: "单次YouTube Music API请求的超时秒数"},
 			},
 		},
@@ -58,6 +60,11 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 	p.client = pluginsdk.NewHTTPClient()
 	p.client.Timeout = time.Duration(cfg.Timeout) * time.Second
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	p.oauth = credential == oauthCredential
+	p.cookie = ""
+	if p.oauth {
+		return nil
+	}
 	if credential == "" {
 		credential = cfg.Cookie
 	}
@@ -89,7 +96,9 @@ func (p *provider) post(endpoint string, payload map[string]any, result any) err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", origin)
-	if p.cookie != "" {
+	if p.oauth {
+		req.Header.Set("Authorization", "Tuneweave YouTube")
+	} else if p.cookie != "" {
 		req.Header.Set("Cookie", p.cookie)
 	}
 	resp, err := p.client.Do(req)
