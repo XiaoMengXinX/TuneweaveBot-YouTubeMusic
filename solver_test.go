@@ -375,3 +375,42 @@ func TestSolverCacheAndBodyBounds(t *testing.T) {
 		t.Fatalf("valid body rejected: %q %v", body, err)
 	}
 }
+
+func TestSolverCacheCASConflict(t *testing.T) {
+	h := plugintest.New(t)
+	call(t, h, "init", nil, nil)
+	cipher := url.Values{
+		"url": {"https://rr1.googlevideo.com/videoplayback?itag=140"},
+		"sp":  {"sig"},
+		"s":   {"xyz"},
+	}.Encode()
+	cipherJSON, _ := json.Marshal(cipher)
+	player := `{"playabilityStatus":{"status":"OK"},` + playerDetails + `,"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","signatureCipher":` + string(cipherJSON) + `}]}}`
+	marker := []byte("solver1:99999999\nnewer-cache")
+	baseRequests := 0
+	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.URL.Host == "music.youtube.com":
+			return reply(player)
+		case req.URL.Host == "www.youtube.com" && req.URL.Path == "/iframe_api":
+			return reply(`var scriptUrl = 'https:\/\/www.youtube.com\/s\/player\/12345678\/www-widgetapi.js';`)
+		case req.URL.Host == "www.youtube.com":
+			baseRequests++
+			h.KV["player_solver"] = append([]byte(nil), marker...)
+			return reply(fakePlayerJS)
+		}
+		t.Fatalf("unexpected request %s", req.URL)
+		return nil, nil
+	})
+	var out resolved
+	call(t, h, "provider.resolve", input, &out)
+	if out.NoAudio != nil || out.Track == nil || out.Track.AudioURL == "" {
+		t.Fatalf("unexpected resolve %+v", out)
+	}
+	if got := string(h.KV["player_solver"]); got != string(marker) {
+		t.Fatalf("CAS overwrote concurrent cache: %q", got)
+	}
+	if baseRequests != 1 {
+		t.Fatalf("base requests = %d", baseRequests)
+	}
+}

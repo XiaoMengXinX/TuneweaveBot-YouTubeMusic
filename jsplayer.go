@@ -16,6 +16,9 @@ const (
 	tokString
 	tokRegex
 	tokPunct
+	tokTemplateHead
+	tokTemplateMiddle
+	tokTemplateTail
 )
 
 type jsTok struct {
@@ -26,7 +29,6 @@ type jsTok struct {
 }
 
 type jsTemplateState struct {
-	start      int
 	inExpr     bool
 	braceDepth int
 }
@@ -38,16 +40,18 @@ type jsLexer struct {
 	regexOK         bool
 	controlWord     bool
 	pendingFunction bool
+	pendingClass    bool
 	blockIntro      bool
 	prevDot         bool
 	lastParenKind   uint8
 	parenKinds      []uint8
 	braceKinds      []uint8
 	templates       []jsTemplateState
+	stmtBoundary    bool
 }
 
 func newJSLexer(src []byte, start, end int) *jsLexer {
-	return &jsLexer{src: src, pos: start, end: end, regexOK: true}
+	return &jsLexer{src: src, pos: start, end: end, regexOK: true, stmtBoundary: true}
 }
 
 func (l *jsLexer) resetContext() {
@@ -56,7 +60,8 @@ func (l *jsLexer) resetContext() {
 	l.blockIntro = false
 }
 
-func (l *jsLexer) scanTemplateChunk(start int) jsTok {
+func (l *jsLexer) scanTemplateChunk(start int, head bool) jsTok {
+	l.stmtBoundary = false
 	for l.pos < l.end {
 		c := l.src[l.pos]
 		if c == '\\' {
@@ -71,8 +76,13 @@ func (l *jsLexer) scanTemplateChunk(start int) jsTok {
 			l.regexOK = false
 			l.prevDot = false
 			l.lastParenKind = 0
+			l.pendingClass = false
 			l.resetContext()
-			return jsTok{kind: tokString, start: start, end: l.pos}
+			kind := tokTemplateTail
+			if head {
+				kind = tokString
+			}
+			return jsTok{kind: kind, start: start, end: l.pos}
 		}
 		if c == '$' && l.pos+1 < l.end && l.src[l.pos+1] == '{' {
 			l.pos += 2
@@ -84,8 +94,13 @@ func (l *jsLexer) scanTemplateChunk(start int) jsTok {
 			l.regexOK = true
 			l.prevDot = false
 			l.lastParenKind = 0
+			l.pendingClass = false
 			l.resetContext()
-			return jsTok{kind: tokString, start: start, end: l.pos}
+			kind := tokTemplateMiddle
+			if head {
+				kind = tokTemplateHead
+			}
+			return jsTok{kind: kind, start: start, end: l.pos}
 		}
 		l.pos++
 	}
@@ -98,8 +113,13 @@ func (l *jsLexer) scanTemplateChunk(start int) jsTok {
 	l.regexOK = false
 	l.prevDot = false
 	l.lastParenKind = 0
+	l.pendingClass = false
 	l.resetContext()
-	return jsTok{kind: tokString, start: start, end: l.pos}
+	kind := tokTemplateTail
+	if head {
+		kind = tokString
+	}
+	return jsTok{kind: kind, start: start, end: l.pos}
 }
 
 func (l *jsLexer) next() jsTok {
@@ -140,6 +160,7 @@ func (l *jsLexer) next() jsTok {
 	if isJSIdentStart(c) {
 		wasDot := l.prevDot
 		l.prevDot = false
+		l.stmtBoundary = false
 		l.pos++
 		for l.pos < l.end && isJSIdentPart(l.src[l.pos]) {
 			l.pos++
@@ -149,32 +170,50 @@ func (l *jsLexer) next() jsTok {
 		l.lastParenKind = 0
 		if wasDot {
 			l.regexOK = false
+			l.pendingClass = false
 			l.resetContext()
 			return jsTok{kind: tokIdent, start: start, end: l.pos}
 		}
 		if l.pendingFunction {
 			l.controlWord = false
+			l.pendingClass = false
+			l.blockIntro = false
+			return jsTok{kind: tokIdent, start: start, end: l.pos}
+		}
+		if l.pendingClass {
+			l.controlWord = false
+			l.pendingFunction = false
 			l.blockIntro = false
 			return jsTok{kind: tokIdent, start: start, end: l.pos}
 		}
 		switch {
 		case bytes.Equal(word, []byte("function")):
 			l.pendingFunction = true
+			l.pendingClass = false
+			l.controlWord = false
+			l.blockIntro = false
+		case bytes.Equal(word, []byte("class")):
+			l.pendingClass = true
+			l.pendingFunction = false
 			l.controlWord = false
 			l.blockIntro = false
 		case bytes.Equal(word, []byte("if")) || bytes.Equal(word, []byte("for")) ||
 			bytes.Equal(word, []byte("while")) || bytes.Equal(word, []byte("with")) ||
 			bytes.Equal(word, []byte("switch")):
+			l.pendingClass = false
 			l.controlWord = true
 			l.blockIntro = false
 		case bytes.Equal(word, []byte("catch")):
+			l.pendingClass = false
 			l.controlWord = true
 			l.blockIntro = true
 		case bytes.Equal(word, []byte("else")) || bytes.Equal(word, []byte("try")) ||
 			bytes.Equal(word, []byte("finally")) || bytes.Equal(word, []byte("do")):
+			l.pendingClass = false
 			l.blockIntro = true
 			l.controlWord = false
 		default:
+			l.pendingClass = false
 			l.resetContext()
 		}
 		return jsTok{kind: tokIdent, start: start, end: l.pos}
@@ -191,6 +230,8 @@ func (l *jsLexer) next() jsTok {
 		}
 		l.regexOK = false
 		l.prevDot = false
+		l.pendingClass = false
+		l.stmtBoundary = false
 		l.lastParenKind = 0
 		l.resetContext()
 		return jsTok{kind: tokNumber, start: start, end: l.pos}
@@ -210,17 +251,20 @@ func (l *jsLexer) next() jsTok {
 		}
 		l.regexOK = false
 		l.prevDot = false
+		l.pendingClass = false
+		l.stmtBoundary = false
 		l.lastParenKind = 0
 		l.resetContext()
 		return jsTok{kind: tokString, start: start, end: l.pos}
 	}
 	if c == '`' {
 		l.pos++
-		l.templates = append(l.templates, jsTemplateState{start: start})
+		l.templates = append(l.templates, jsTemplateState{})
 		l.lastParenKind = 0
 		l.prevDot = false
+		l.pendingClass = false
 		l.resetContext()
-		return l.scanTemplateChunk(start)
+		return l.scanTemplateChunk(start, true)
 	}
 	if c == '/' && l.regexOK {
 		l.pos++
@@ -245,18 +289,23 @@ func (l *jsLexer) next() jsTok {
 		}
 		l.regexOK = false
 		l.prevDot = false
+		l.pendingClass = false
+		l.stmtBoundary = false
 		l.lastParenKind = 0
 		l.resetContext()
 		return jsTok{kind: tokRegex, start: start, end: l.pos}
 	}
 	if c == '}' {
 		if n := len(l.templates); n > 0 && l.templates[n-1].inExpr && l.templates[n-1].braceDepth == 0 {
+			chunkStart := l.pos
 			l.pos++
 			l.templates[n-1].inExpr = false
 			l.lastParenKind = 0
 			l.prevDot = false
+			l.pendingClass = false
+			l.stmtBoundary = false
 			l.resetContext()
-			return l.scanTemplateChunk(l.pos)
+			return l.scanTemplateChunk(chunkStart, false)
 		}
 	}
 	length := 1
@@ -310,7 +359,9 @@ func (l *jsLexer) next() jsTok {
 	l.pos += length
 	op := l.src[start:l.pos]
 	tok := jsTok{kind: tokPunct, start: start, end: l.pos}
+	wasStmtBoundary := l.stmtBoundary
 	l.prevDot = string(op) == "." || string(op) == "?."
+	l.stmtBoundary = false
 	if len(op) == 1 {
 		switch op[0] {
 		case '(':
@@ -335,9 +386,11 @@ func (l *jsLexer) next() jsTok {
 			l.resetContext()
 		case '{':
 			kind := uint8(0)
-			if l.lastParenKind == 2 {
+			if l.pendingClass {
+				kind = 3
+			} else if l.lastParenKind == 2 {
 				kind = 2
-			} else if l.lastParenKind == 1 || l.blockIntro {
+			} else if l.lastParenKind == 1 || l.blockIntro || wasStmtBoundary {
 				kind = 1
 			}
 			l.braceKinds = append(l.braceKinds, kind)
@@ -346,6 +399,8 @@ func (l *jsLexer) next() jsTok {
 			}
 			l.lastParenKind = 0
 			l.regexOK = true
+			l.pendingClass = false
+			l.stmtBoundary = kind != 0
 			l.resetContext()
 		case '}':
 			kind := uint8(0)
@@ -359,10 +414,18 @@ func (l *jsLexer) next() jsTok {
 			tok.braceKind = kind
 			l.regexOK = kind != 0
 			l.lastParenKind = 0
+			l.pendingClass = false
+			l.stmtBoundary = kind != 0
 			l.resetContext()
 		case ']':
 			l.regexOK = false
 			l.lastParenKind = 0
+			l.resetContext()
+		case ';':
+			l.regexOK = true
+			l.lastParenKind = 0
+			l.pendingClass = false
+			l.stmtBoundary = true
 			l.resetContext()
 		default:
 			l.regexOK = true
@@ -422,24 +485,29 @@ func tokPunctChar(src []byte, t jsTok, c byte) bool {
 }
 
 type tokStream struct {
-	lex     *jsLexer
-	hasPeek bool
-	peekTok jsTok
+	lex *jsLexer
+	buf []jsTok
 }
 
 func (s *tokStream) next() jsTok {
-	if s.hasPeek {
-		s.hasPeek = false
-		return s.peekTok
+	if len(s.buf) > 0 {
+		t := s.buf[0]
+		s.buf = s.buf[1:]
+		return t
 	}
 	return s.lex.next()
 }
 func (s *tokStream) peek() jsTok {
-	if !s.hasPeek {
-		s.peekTok = s.lex.next()
-		s.hasPeek = true
+	if len(s.buf) == 0 {
+		s.buf = append(s.buf, s.lex.next())
 	}
-	return s.peekTok
+	return s.buf[0]
+}
+func (s *tokStream) peek2() jsTok {
+	for len(s.buf) < 2 {
+		s.buf = append(s.buf, s.lex.next())
+	}
+	return s.buf[1]
 }
 
 type jsStmtKind uint8
@@ -465,6 +533,12 @@ func isCloser(src []byte, t jsTok) bool {
 	return t.kind == tokPunct && t.end-t.start == 1 && (src[t.start] == ')' || src[t.start] == ']' || src[t.start] == '}')
 }
 func adjustDepth(src []byte, t jsTok, depth int) int {
+	if t.kind == tokTemplateHead {
+		return depth + 1
+	}
+	if t.kind == tokTemplateTail && depth > 0 {
+		return depth - 1
+	}
 	if isOpener(src, t) {
 		return depth + 1
 	}
@@ -536,10 +610,14 @@ func consumeParenGroup(ts *tokStream, src []byte, stmt *jsStmt) bool {
 
 func consumeCompoundRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt, root string) {
 	depth := 0
+	if root == "{" {
+		depth = 1
+	}
 	stmt.end = lastEnd
 	doWhileConsumed := false
 	finished := false
 	pendingDo := 0
+	allowExpressionTail := root != "function" && root != "class" && root != "try" && root != "switch" && root != "{"
 	var prev jsTok
 	consumeDoWhile := func() bool {
 		t := ts.peek()
@@ -576,19 +654,10 @@ func consumeCompoundRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt, r
 			finished = true
 			return true
 		}
-		switch root {
-		case "if":
-			if tokWord(src, t, "else") {
-				ts.next()
-				stmt.end = t.end
-				return true
-			}
-		case "try":
-			if tokWord(src, t, "catch") || tokWord(src, t, "finally") {
-				ts.next()
-				stmt.end = t.end
-				return true
-			}
+		if tokWord(src, t, "else") || tokWord(src, t, "catch") || tokWord(src, t, "finally") {
+			ts.next()
+			stmt.end = t.end
+			return true
 		}
 		return false
 	}
@@ -598,7 +667,7 @@ func consumeCompoundRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt, r
 			stmt.end = lastEnd
 			return
 		}
-		prevDot := prev.kind == tokPunct && prev.end-prev.start == 1 && src[prev.start] == '.'
+		prevDot := tokIsPunct(src, prev, ".") || tokIsPunct(src, prev, "?.")
 		if depth == 0 && tokWord(src, t, "do") && !prevDot {
 			pendingDo++
 		}
@@ -627,7 +696,7 @@ func consumeCompoundRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt, r
 				}
 				continue
 			}
-			if t.braceKind != 1 && braceContinuesExpression(src, ts.peek()) {
+			if allowExpressionTail && t.braceKind != 1 && braceContinuesExpression(src, ts.peek()) {
 				prev = t
 				continue
 			}
@@ -663,7 +732,7 @@ func parseTopLevelStatement(ts *tokStream, src []byte, first jsTok) (jsStmt, []s
 	}
 	if tokPunctChar(src, first, '{') {
 		stmt.kind = jsStmtCompound
-		consumeCompoundRest(ts, src, first.end, &stmt, "")
+		consumeCompoundRest(ts, src, first.end, &stmt, "{")
 		return stmt, keys
 	}
 	if first.kind == tokIdent {
@@ -760,15 +829,35 @@ func parseTopLevelStatement(ts *tokStream, src []byte, first jsTok) (jsStmt, []s
 				lastEnd = t.end
 				stmt.kind = jsStmtCompound
 				root := ""
-				if next := ts.peek(); next.kind == tokIdent {
-					switch word := string(src[next.start:next.end]); word {
-					case "if", "for", "while", "do", "try", "switch", "with", "function", "class":
-						root = word
+				for {
+					next := ts.peek()
+					if next.kind == tokIdent {
+						word := string(src[next.start:next.end])
+						switch word {
+						case "if", "for", "while", "do", "try", "switch", "with", "function", "class":
+							root = word
+							kw := ts.next()
+							lastEnd = kw.end
+							stmt.end = lastEnd
+						default:
+							if !tokPunctChar(src, ts.peek2(), ':') {
+								goto labelsDone
+							}
+							ts.next()
+							colon := ts.next()
+							lastEnd = colon.end
+							stmt.end = lastEnd
+							continue
+						}
+					} else if tokPunctChar(src, next, '{') {
+						root = "{"
 						kw := ts.next()
 						lastEnd = kw.end
 						stmt.end = lastEnd
 					}
+					break
 				}
+			labelsDone:
 				consumeCompoundRest(ts, src, lastEnd, &stmt, root)
 				return stmt, nil
 			}
@@ -1209,6 +1298,7 @@ func analyzeSpan(src []byte, stmt jsStmt) (map[string]struct{}, map[string]struc
 	type declState struct {
 		depth      int
 		expectName bool
+		seenEqual  bool
 	}
 	var decls []declState
 	depth := 0
@@ -1227,12 +1317,20 @@ func analyzeSpan(src []byte, stmt jsStmt) (map[string]struct{}, map[string]struc
 				}
 				if t.kind == tokPunct && t.end-t.start == 1 && src[t.start] == ',' {
 					top.expectName = true
+					top.seenEqual = false
 					prev = t
 					i++
 					continue
 				}
 				if t.kind == tokPunct && t.end-t.start == 1 && src[t.start] == '=' {
 					top.expectName = false
+					top.seenEqual = true
+					prev = t
+					i++
+					continue
+				}
+				if (tokWord(src, t, "in") || tokWord(src, t, "of")) && !top.seenEqual {
+					decls = decls[:len(decls)-1]
 					prev = t
 					i++
 					continue
@@ -1243,10 +1341,29 @@ func analyzeSpan(src []byte, stmt jsStmt) (map[string]struct{}, map[string]struc
 					i++
 					continue
 				}
-				if !top.expectName && (tokWord(src, t, "in") || tokWord(src, t, "of")) {
-					decls = decls[:len(decls)-1]
-				}
 			}
+		}
+		if t.kind == tokTemplateHead {
+			depth++
+			prev = t
+			i++
+			continue
+		}
+		if t.kind == tokTemplateMiddle {
+			prev = t
+			i++
+			continue
+		}
+		if t.kind == tokTemplateTail {
+			if depth > 0 {
+				depth--
+			}
+			for len(decls) > 0 && decls[len(decls)-1].depth > depth {
+				decls = decls[:len(decls)-1]
+			}
+			prev = t
+			i++
+			continue
 		}
 		if t.kind == tokPunct {
 			if t.end-t.start == 1 && src[t.start] == '.' {
@@ -1259,6 +1376,9 @@ func analyzeSpan(src []byte, stmt jsStmt) (map[string]struct{}, map[string]struc
 				if c == ')' || c == ']' || c == '}' {
 					if depth > 0 {
 						depth--
+					}
+					if (c == ']' || c == '}') && len(decls) > 0 && decls[len(decls)-1].depth == depth && decls[len(decls)-1].expectName {
+						decls[len(decls)-1].expectName = false
 					}
 					for len(decls) > 0 && decls[len(decls)-1].depth > depth {
 						decls = decls[:len(decls)-1]

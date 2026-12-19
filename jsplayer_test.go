@@ -18,6 +18,9 @@ func TestAnalyzeSpanLexerEdges(t *testing.T) {
 		{"regex after property keyword", `obj.in/2;try{}catch{}/["']/.test(x);function* f(){}/["']/.test(y);`, []string{"x", "y"}},
 		{"regex after function star", `function* f(a){return a / 2}/["']/.test(y);`, []string{"y"}},
 		{"destructuring and spread", `const [a,b]=helper;const {x}=g.dep;fn(...dep);`, []string{"helper", "g", "fn", "dep"}},
+		{"template comma expression", "var x=`${a(),dep}`;", []string{"a", "dep"}},
+		{"for in destructuring", `for(const [a] in obj) use(obj);`, []string{"obj", "use"}},
+		{"regex after block and class", `{a();}/["']/.test(x);class C{}/["']/.test(y);`, []string{"x", "y"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refs, members := analyzeSpan([]byte(tc.code), jsStmt{start: 0, end: len(tc.code)})
@@ -134,6 +137,56 @@ func TestCompoundStatementBoundaries(t *testing.T) {
 			[]string{"if(a)x=`p${b}q`;", `var y=1;`},
 		},
 		{
+			"template with object in unbraced if",
+			"if(a)x=`${{b:1}}`; var y=1;",
+			[]string{"if(a)x=`${{b:1}}`;", `var y=1;`},
+		},
+		{
+			"nested if else in while",
+			`while(a) if(b){c()} else {d()} var y=1;`,
+			[]string{`while(a) if(b){c()} else {d()}`, `var y=1;`},
+		},
+		{
+			"nested try catch in for",
+			`for(;;) try{a()} catch(e){b()} var y=1;`,
+			[]string{`for(;;) try{a()} catch(e){b()}`, `var y=1;`},
+		},
+		{
+			"nested if else in do while",
+			`do if(a) b(); else c(); while(d); var y=1;`,
+			[]string{`do if(a) b(); else c(); while(d);`, `var y=1;`},
+		},
+		{
+			"nested try catch in if",
+			`if(a) try{b()} catch(e){c()} var y=1;`,
+			[]string{`if(a) try{b()} catch(e){c()}`, `var y=1;`},
+		},
+		{
+			"multiple labels",
+			`L1: L2: if(a){b()} else {c()} var y=1;`,
+			[]string{`L1: L2: if(a){b()} else {c()}`, `var y=1;`},
+		},
+		{
+			"optional chaining property do",
+			`if(a) obj?.do(); while(b){c()} var y=1;`,
+			[]string{`if(a) obj?.do();`, `while(b){c()}`, `var y=1;`},
+		},
+		{
+			"function declaration does not swallow next statement",
+			`function f(){}(x=1); var y=2;`,
+			[]string{`function f(){}`, `(x=1);`, `var y=2;`},
+		},
+		{
+			"class declaration does not swallow next statement",
+			`class C{}(x=1); var y=2;`,
+			[]string{`class C{}`, `(x=1);`, `var y=2;`},
+		},
+		{
+			"block statement does not swallow next statement",
+			`{a();}(x=1); var y=2;`,
+			[]string{`{a();}`, `(x=1);`, `var y=2;`},
+		},
+		{
 			"template statement keeps opening backtick",
 			"`p${b}q`; var y=1;",
 			[]string{"`p${b}q`;", `var y=1;`},
@@ -151,5 +204,22 @@ func TestCompoundStatementBoundaries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTemplateCommaDoesNotBecomeDeclarator(t *testing.T) {
+	src := []byte("var _yt_player={};(function(g){var x=`${a(),dep}`; var y=1;})(_yt_player);")
+	start, end, ok := findPlayerBody(src)
+	if !ok {
+		t.Fatal("body not recognized")
+	}
+	ts := &tokStream{lex: newJSLexer(src, start, end)}
+	first := ts.next()
+	stmt, keys := parseTopLevelStatement(ts, src, first)
+	if len(keys) != 1 || keys[0] != "x" {
+		t.Fatalf("keys = %v", keys)
+	}
+	if text := strings.TrimSpace(string(src[stmt.start:stmt.end])); text != "var x=`${a(),dep}`;" {
+		t.Fatalf("statement = %q", text)
 	}
 }
