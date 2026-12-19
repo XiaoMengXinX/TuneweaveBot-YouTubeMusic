@@ -202,3 +202,61 @@ func TestQueueMetadata(t *testing.T) {
 		t.Fatalf("queue metadata %+v", meta)
 	}
 }
+
+func TestSearchCreditsWithoutChannel(t *testing.T) {
+	var runs textRuns
+	if err := json.Unmarshal([]byte(`{"runs":[
+		{"text":"KAROL G","navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}}},
+		{"text":", "},{"text":"Judeline"},{"text":" & "},
+		{"text":"rusowsky","navigationEndpoint":{"browseEndpoint":{"browseId":"UC2"}}},
+		{"text":" • "},{"text":"Album"},{"text":" • "},{"text":"3:46"}
+	]}`), &runs); err != nil {
+		t.Fatal(err)
+	}
+	var song pluginsdk.TrackSummary
+	runs.credits(&song)
+	if !slices.Equal(song.Artists, []string{"KAROL G", "Judeline", "rusowsky"}) || song.Album != "Album" || song.DurationMS != 226000 {
+		t.Fatalf("credits = %+v", song)
+	}
+}
+
+func TestRecordingLocale(t *testing.T) {
+	h := fakeAPI(t, func(endpoint string, payload map[string]any) string {
+		client := payload["context"].(map[string]any)["client"].(map[string]any)
+		if client["hl"] != "ko" {
+			t.Errorf("unexpected language: %v", client["hl"])
+		}
+		switch endpoint {
+		case "player":
+			return "{" + playerDetails + "}"
+		case "search":
+			return "{}"
+		default:
+			t.Fatalf("unexpected endpoint %q", endpoint)
+			return ""
+		}
+	})
+	call(t, h, "provider.search_locale", map[string]any{"keyword": "Song", "limit": 1, "locale": "ko"}, nil)
+	var result struct{ Track pluginsdk.TrackSummary }
+	call(t, h, "provider.recording", map[string]any{"ref": pluginsdk.Ref{ID: songID}, "locale": "ko"}, &result)
+	if result.Track.ID != songID || result.Track.DurationMS != 123000 {
+		t.Fatalf("recording: %+v", result)
+	}
+}
+
+func TestSearchStopsAtLimit(t *testing.T) {
+	h := fakeAPI(t, func(endpoint string, payload map[string]any) string {
+		if payload["continuation"] != nil {
+			t.Fatal("fetched past requested page")
+		}
+		return `{"continuationContents":{"musicShelfContinuation":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abcdefghijk"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"simpleText":"Song"}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song • "},{"text":"A","navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}}},{"text":" y "},{"text":"B","navigationEndpoint":{"browseEndpoint":{"browseId":"UC2"}}},{"text":" • Album • 3:00"}]}}}]}}],"continuations":[{"nextContinuationData":{"continuation":"next"}}]}}}`
+	})
+	var out struct {
+		Items []pluginsdk.TrackSummary
+		Total int
+	}
+	call(t, h, "provider.search", map[string]any{"keyword": "Song", "limit": 1}, &out)
+	if out.Total != 1 || len(out.Items) != 1 || !slices.Equal(out.Items[0].Artists, []string{"A", "B"}) || out.Items[0].Album != "Album" {
+		t.Fatalf("result: %+v", out)
+	}
+}

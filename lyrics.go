@@ -96,7 +96,7 @@ func (p *provider) Lyrics(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.L
 			continue
 		}
 		if song.Title == "" {
-			meta, err := p.playerMetadata(ref)
+			meta, err := p.playerMetadata(ref, "")
 			if err != nil {
 				return nil, err
 			}

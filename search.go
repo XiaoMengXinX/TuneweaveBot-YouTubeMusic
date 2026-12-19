@@ -33,21 +33,34 @@ func (r textRuns) text() string {
 }
 
 func (r textRuns) credits(song *pluginsdk.TrackSummary) {
+	// 有类型前缀时，首个频道链接所在的字段才是艺人栏。
+	artistField, field := 0, 0
 	for _, run := range r.Runs {
-		name := strings.TrimSpace(run.Text)
-		if name == "" {
-			continue
+		if strings.HasPrefix(run.NavigationEndpoint.BrowseEndpoint.BrowseID, "UC") {
+			artistField = field
+			break
 		}
-		id := run.NavigationEndpoint.BrowseEndpoint.BrowseID
-		switch {
-		case strings.HasPrefix(id, "UC"):
-			song.Artists = append(song.Artists, name)
-		case strings.HasPrefix(id, "MPRE"):
-			song.Album = name
-		}
+		field += strings.Count(run.Text, "•")
 	}
-	// 有些结果只提供“艺人 • 专辑 • 时长”文本。
+	field = 0
+	for _, run := range r.Runs {
+		id := run.NavigationEndpoint.BrowseEndpoint.BrowseID
+		name, _, _ := strings.Cut(run.Text, "•")
+		name = strings.TrimSpace(name)
+		if strings.HasPrefix(id, "MPRE") {
+			song.Album = name
+		} else if field == artistField && name != "" {
+			// 无链接的署名通常单独成段，连接词带分隔空白。
+			if strings.HasPrefix(id, "UC") || (name == run.Text && !strings.Contains(",、&和與및と", name) && name != "and") {
+				song.Artists = append(song.Artists, name)
+			}
+		}
+		field += strings.Count(run.Text, "•")
+	}
 	fields := strings.Split(r.text(), "•")
+	if artistField < len(fields) {
+		fields = fields[artistField:]
+	}
 	if len(song.Artists) == 0 {
 		if artist := strings.TrimSpace(fields[0]); artist != "" {
 			song.Artists = []string{artist}
@@ -145,7 +158,11 @@ func (r *searchResponse) songs() *shelf {
 	return nil
 }
 
-func (p *provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
+func (p *provider) Search(c *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
+	return p.SearchLocale(c, keyword, limit, offset, "")
+}
+
+func (p *provider) SearchLocale(_ *pluginsdk.Context, keyword string, limit, offset int, locale string) ([]pluginsdk.TrackSummary, int, error) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" || limit <= 0 || offset < 0 {
 		return nil, 0, pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "无效的YouTube Music搜索参数")
@@ -156,7 +173,7 @@ func (p *provider) Search(_ *pluginsdk.Context, keyword string, limit, offset in
 	cursors := map[string]bool{}
 	for {
 		var page searchResponse
-		if err := p.post("search", payload, &page); err != nil {
+		if err := p.postLocale("search", payload, locale, &page); err != nil {
 			return nil, 0, err
 		}
 		songs := page.songs()
@@ -173,15 +190,11 @@ func (p *provider) Search(_ *pluginsdk.Context, keyword string, limit, offset in
 				items = append(items, song)
 			}
 		}
-		if len(songs.Continuations) == 0 {
+		if len(items) == limit || len(songs.Continuations) == 0 {
 			break
 		}
 		token := songs.Continuations[0].NextContinuationData.Continuation
 		if token == "" || cursors[token] {
-			break
-		}
-		// API只给continuation。刚好取满时多看一条，以便宿主判断能否翻页。
-		if len(seen)-offset > limit {
 			break
 		}
 		cursors[token] = true

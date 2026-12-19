@@ -13,7 +13,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-type playerResponse struct {
+type playerInfo struct {
 	PlayabilityStatus struct{ Status, Reason string }
 	VideoDetails      struct {
 		VideoID, Title, Author, LengthSeconds string
@@ -24,28 +24,28 @@ type playerResponse struct {
 			}
 		}
 	}
+}
+
+type playerResponse struct {
+	playerInfo
 	StreamingData struct {
 		AdaptiveFormats, Formats []audioFormat
 		LicenseInfos             []json.RawMessage
 	}
 }
 
-func (p *provider) player(ref pluginsdk.Ref) (*playerResponse, error) {
-	var result playerResponse
-	if err := p.post("player", map[string]any{"videoId": ref.ID}, &result); err != nil {
-		return nil, err
-	}
+func (result *playerInfo) validate(ref pluginsdk.Ref) error {
 	details := result.VideoDetails
 	if details.VideoID != ref.ID || strings.TrimSpace(details.Title) == "" {
 		if result.PlayabilityStatus.Status == "LOGIN_REQUIRED" {
-			return nil, pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube Music要求登录或验证")
+			return pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube Music要求登录或验证")
 		}
-		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "YouTube Music未返回该歌曲的元数据")
+		return pluginsdk.Fail(pluginsdk.CodeNotFound, "YouTube Music未返回该歌曲的元数据")
 	}
-	return &result, nil
+	return nil
 }
 
-func (r *playerResponse) summary() pluginsdk.TrackSummary {
+func (r *playerInfo) summary() pluginsdk.TrackSummary {
 	d := r.VideoDetails
 	seconds, _ := strconv.Atoi(d.LengthSeconds)
 	song := pluginsdk.TrackSummary{Ref: songRef(d.VideoID), Title: strings.TrimSpace(d.Title), DurationMS: seconds * 1000}
@@ -64,10 +64,10 @@ func (p *provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk
 		return nil, err
 	}
 	if song.Title == "" {
-		return p.playerMetadata(ref)
+		return p.playerMetadata(ref, "")
 	}
 	if len(song.Artists) == 0 || song.DurationMS == 0 {
-		if meta, err := p.playerMetadata(ref); err == nil {
+		if meta, err := p.playerMetadata(ref, ""); err == nil {
 			if len(song.Artists) == 0 {
 				song.Artists = meta.Artists
 			}
@@ -77,9 +77,19 @@ func (p *provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk
 	return &song, nil
 }
 
-func (p *provider) playerMetadata(ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
-	result, err := p.player(ref)
-	if err != nil {
+func (p *provider) Recording(_ *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.TrackSummary, error) {
+	if err := validateRef(ref); err != nil {
+		return nil, err
+	}
+	return p.playerMetadata(ref, locale)
+}
+
+func (p *provider) playerMetadata(ref pluginsdk.Ref, locale string) (*pluginsdk.TrackSummary, error) {
+	var result playerInfo
+	if err := p.postLocale("player", map[string]any{"videoId": ref.ID}, locale, &result); err != nil {
+		return nil, err
+	}
+	if err := result.validate(ref); err != nil {
 		return nil, err
 	}
 	song := result.summary()
@@ -90,8 +100,11 @@ func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 	if err := validateRef(ref); err != nil {
 		return nil, err
 	}
-	result, err := p.player(ref)
-	if err != nil {
+	result := new(playerResponse)
+	if err := p.post("player", map[string]any{"videoId": ref.ID}, result); err != nil {
+		return nil, err
+	}
+	if err := result.validate(ref); err != nil {
 		return nil, err
 	}
 	song := result.summary()
