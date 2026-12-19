@@ -2,15 +2,15 @@
 
 独立的Go WASM插件，使用TuneweaveBot的pluginsdk ABI v2。插件名为`youtubemusic`，短代码为`ytm`。
 
-## 安装
+## 安装与更新
 
-在支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.10)管理面板中，打开插件页，粘贴以下地址安装并重载插件。
+使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.10)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/download/youtubemusic.wasm.gz
 ```
 
-发布版通过[version.json](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/download/version.json)检查更新。管理员可在面板中更新，也可以在私聊中发送 `/checkupdate`。
+发布版通过[version.json](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/download/version.json)检查更新。管理员可在面板中更新，也可以在私聊中发送 `/checkupdate`。需要回退时，从[历史版本](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases)下载对应的压缩包。
 
 ## 使用
 
@@ -63,14 +63,18 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 ## 构建与测试
 
-使用Go 1.26或更高版本。插件依赖的SDK版本由 `go.mod` 指定。在插件目录执行
+使用Go 1.26或更高版本。`go.mod` 固定了插件SDK版本。在插件仓库根目录执行
 
 ```sh
-go test ./...
+GOWORK=off go test -race ./...
 ./build.sh
 ```
 
-测试使用pluginsdk的模拟宿主、虚构Cookie和虚构播放器脚本，可离线运行，不依赖外部JavaScript运行时或进程。脚本生成`dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz`和`dist/version.json`。宿主只需加载一个版本的插件文件。可设置`RELEASE_URL`注入压缩包与版本文件的更新地址。将构建产物放到主仓库的插件目录后，可在主仓库运行真实WASM集成检查：
+脚本生成 `dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz` 和 `dist/version.json`。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。同一目录内只保留一种格式。
+
+`version.json` 记录版本号、构建时间、commit和压缩包的SHA-256。本地构建默认关闭在线更新。自行托管时，可将 `RELEASE_URL` 设为压缩包和版本文件所在目录的URL。
+
+测试使用模拟宿主、虚构Cookie和播放器脚本。将压缩包放到主仓库的 `dist/plugins/` 后，可在主仓库根目录运行WASM集成检查。
 
 ```sh
 TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
@@ -79,7 +83,9 @@ TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
 
 ## 发布
 
-向 `main` 推送代码、提交PR或手动运行Plugin工作流时，GitHub Actions会运行测试并上传构建产物。发布稳定版时，更新并提交 `main.go` 中的 `pluginVersion`，再推送对应的 `vX.Y.Z` 标签。发布任务核对版本号、commit和压缩包的SHA-256后创建Release。Latest指向最高稳定版本。
+向 `main` 推送代码、向该分支提交PR或手动运行Plugin工作流时，GitHub Actions会运行检查和测试，并上传可供下载的构建产物。
+
+发布稳定版时，更新并提交 `main.go` 中的 `pluginVersion`，再推送对应的 `vX.Y.Z` 标签。只有标签推送会触发发布。工作流将Latest更新地址写入插件，核对版本号、commit和压缩包的SHA-256后创建Release。补发旧版时，Latest仍指向最高稳定版本。
 
 ## 来源与许可
 
