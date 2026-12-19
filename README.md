@@ -59,7 +59,7 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 `Resolve`解析 `signatureCipher`（以及旧格式的 `cipher`）中的地址、`s` 和 `sp`，求解签名并更新对应查询参数；地址包含 `n` 时也使用同一求解器转换。最终只接收未加密的 HTTPS `*.googlevideo.com` 音频直链，按播放器声明的格式优先选择 M4A，同类按bitrate选择，可用的WebM和MP3作为备选。插件将最终URL填入`Track.AudioURL`，由宿主下载。M4A和MP3写入标签，WebM保留原文件。宿主下载器根据HEAD响应判断是否使用HTTP Range。当前SDK没有指定单段长度的配置。
 
-登录状态不能证明某首歌可下载。插件区分登录失效、年龄验证、地区限制、播放许可、DRM或加密保护、音频格式不支持以及播放器脚本解析失败。遇到这些情况时，有歌曲信息则保留并返回`NoAudio`及原因；播放器脚本请求限流返回`rate_limited`。若平台要求登录且未返回元数据，插件返回`auth_required`。
+登录状态不能证明某首歌可下载。插件区分登录验证、年龄验证、地区限制、播放许可、DRM或加密保护、音频格式不支持以及播放器脚本解析失败。遇到这些情况时，有歌曲信息则保留并返回`NoAudio`及原因；播放器脚本请求限流返回`rate_limited`。若平台要求登录且未返回元数据，插件返回`auth_required`。
 
 ## 构建与测试
 
@@ -72,9 +72,9 @@ GOWORK=off go test -race ./...
 
 脚本生成 `dist/youtubemusic.wasm`、`dist/youtubemusic.wasm.gz` 和 `dist/version.json`。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。同一目录内只保留一种格式。
 
-`version.json` 记录版本号、构建时间、commit和压缩包的SHA-256。本地构建默认关闭在线更新。自行托管时，可将 `RELEASE_URL` 设为压缩包和版本文件所在目录的URL。
+`version.json` 记录版本号、构建时间、commit和压缩包的SHA-256。本地构建默认关闭在线更新。自行托管时，可将 `RELEASE_URL` 设为压缩包和版本文件所在目录的基址（末尾不加 `/`）。
 
-测试使用模拟宿主、虚构Cookie和播放器脚本。将压缩包放到主仓库的 `dist/plugins/` 后，可在主仓库根目录运行WASM集成检查。
+测试使用模拟宿主、虚构Cookie和播放器脚本。将压缩包放到主仓库的 `dist/plugins/` 后，可在主仓库根目录运行 Cookie 登录的WASM集成检查。
 
 ```sh
 TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
@@ -89,6 +89,6 @@ TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
 
 ## 来源与许可
 
-Cookie会话认证、多客户端播放解析以及播放器脚本求解入口的定位参考了yt-dlp的[YouTube登录实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_base.py)、[播放器实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_video.py)和[EJS求解器](https://github.com/yt-dlp/ejs)。构建和运行只需本项目列出的Go依赖，其中goja是纯Go JavaScript运行时。
+本项目部分移植自[liuran001/MusicBot-Go的YouTube Music插件](https://github.com/liuran001/MusicBot-Go/tree/05df3b4755595b52a07d4e4b4a99af12dae51718/plugins/youtubemusic)，原作者及贡献者见[上游项目](https://github.com/liuran001/MusicBot-Go)。初始移植按TuneweaveBot的pluginsdk改写了注册、匹配、InnerTube请求、搜索分页、歌词解析和音频交付；后续补充的Cookie会话登录、公开播放器回退和播放器脚本求解参考了[yt-dlp](https://github.com/yt-dlp/yt-dlp)（Unlicense）的[YouTube登录实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_base.py)、[播放器实现](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_video.py)及[EJS求解器](https://github.com/yt-dlp/ejs)（Unlicense）。
 
-本项目移植自[liuran001/MusicBot-Go的YouTube Music插件](https://github.com/liuran001/MusicBot-Go/tree/05df3b4755595b52a07d4e4b4a99af12dae51718/plugins/youtubemusic)，原作者及贡献者见[上游项目](https://github.com/liuran001/MusicBot-Go)。2026年12月19日移植时，按TuneweaveBot的pluginsdk改写了注册、匹配、InnerTube请求、搜索分页、歌词解析、Cookie验证和音频交付。项目沿用[GPL-3.0](LICENSE)。
+播放器脚本求解在插件内由纯Go的`goja`运行时执行，不依赖外部JS进程；构建和运行只需`go.mod`列出的Go依赖。上游MusicBot-Go采用GPL-3.0，本项目包含其部分移植代码，按[GPL-3.0](LICENSE)发布，其他Go依赖遵循各自许可证。
