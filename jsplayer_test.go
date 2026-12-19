@@ -47,6 +47,9 @@ func TestAnalyzeSpanLexerEdges(t *testing.T) {
 		{"object shorthand method regex", `var o = { m() { { a(); } /["']/.test(x); } };`, []string{"a", "x"}},
 		{"object shorthand method labeled block regex", `var o = { m() { L: { a(); } /["']/.test(x); } };`, []string{"a", "x"}},
 		{"switch default after ASI", "switch (v) { case 1: a()\n default: { b(); } /[\"']/.test(x); }", []string{"a", "b", "x"}},
+		{"class ASI field names", "class C {\n static class\n class\n x = { a: 1 } / 2;\n dep = foo;\n}", []string{"foo"}},
+		{"class keyword method after switch ASI", `class C { switch\n function() { {a();} /["']/.test(x); } }`, []string{"a", "x"}},
+		{"class extends template interpolation", "class C extends tag`${{b:1}/2}` {} /[\"']/.test(x);", []string{"x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refs, members := analyzeSpan([]byte(tc.code), jsStmt{start: 0, end: len(tc.code)})

@@ -34,10 +34,11 @@ type jsTemplateState struct {
 }
 
 type classState struct {
-	parenDepth   int
-	bracketDepth int
-	braceDepth   int
-	justClass    bool
+	parenDepth    int
+	bracketDepth  int
+	braceDepth    int
+	templateDepth int
+	justClass     bool
 }
 
 type caseState struct {
@@ -86,11 +87,12 @@ func (l *jsLexer) atClassDepth() bool {
 		return false
 	}
 	top := l.classStack[len(l.classStack)-1]
-	return len(l.parenKinds) == top.parenDepth && l.bracketDepth == top.bracketDepth && len(l.braceKinds) == top.braceDepth
+	return len(l.parenKinds) == top.parenDepth && l.bracketDepth == top.bracketDepth &&
+		len(l.braceKinds) == top.braceDepth && len(l.templates) == top.templateDepth
 }
 
 func (l *jsLexer) popClassIfAtDepth() {
-	if len(l.classStack) > 0 && l.atClassDepth() {
+	for len(l.classStack) > 0 && l.atClassDepth() {
 		l.classStack = l.classStack[:len(l.classStack)-1]
 	}
 }
@@ -203,9 +205,11 @@ func (l *jsLexer) next() jsTok {
 	wasStmtBoundary := l.stmtBoundary
 	wasPendingLabel := l.pendingLabel
 	arrowPending := l.pendingArrow
+	switchPending := l.switchWord
 	l.stmtBoundary = false
 	l.pendingLabel = false
 	l.pendingArrow = false
+	l.switchWord = false
 	if isJSIdentStart(c) {
 		wasDot := l.prevDot
 		l.prevDot = false
@@ -233,7 +237,8 @@ func (l *jsLexer) next() jsTok {
 			l.blockIntro = false
 		case bytes.Equal(word, []byte("class")):
 			l.classStack = append(l.classStack, classState{
-				parenDepth: len(l.parenKinds), bracketDepth: l.bracketDepth, braceDepth: len(l.braceKinds), justClass: true,
+				parenDepth: len(l.parenKinds), bracketDepth: l.bracketDepth, braceDepth: len(l.braceKinds),
+				templateDepth: len(l.templates), justClass: true,
 			})
 			l.pendingFunction = false
 			l.controlWord = false
@@ -411,7 +416,7 @@ func (l *jsLexer) next() jsTok {
 				l.classStack = l.classStack[:len(l.classStack)-1]
 			}
 			kind := uint8(0)
-			if l.switchWord {
+			if switchPending {
 				kind = 3
 			} else if l.controlWord {
 				kind = 1
