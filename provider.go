@@ -143,7 +143,6 @@ type audioCandidate struct {
 
 type audioDecodeError struct {
 	reason string
-	stop   bool
 }
 
 func (e *audioDecodeError) Error() string { return e.reason }
@@ -186,16 +185,17 @@ func (p *provider) audio(c *pluginsdk.Context, r *playerResponse, track *plugins
 	}
 	loader := &solverLoader{provider: p, ctx: c}
 	var formatReason string
+	var pluginErr error
 	for _, candidate := range candidates {
 		finalURL, err := p.decodeAudioCandidate(candidate, loader)
 		if err != nil {
-			if pluginErr, ok := errors.AsType[*pluginsdk.Error](err); ok {
-				return "", pluginErr
+			if err, ok := errors.AsType[*pluginsdk.Error](err); ok {
+				if pluginErr == nil {
+					pluginErr = err
+				}
+				continue
 			}
 			if decodeErr, ok := errors.AsType[*audioDecodeError](err); ok {
-				if decodeErr.stop {
-					return decodeErr.reason, nil
-				}
 				if formatReason == "" {
 					formatReason = decodeErr.reason
 				}
@@ -208,6 +208,9 @@ func (p *provider) audio(c *pluginsdk.Context, r *playerResponse, track *plugins
 		track.BitRate = candidate.bitrate
 		track.Size, _ = strconv.ParseInt(candidate.format.ContentLength, 10, 64)
 		return "", nil
+	}
+	if pluginErr != nil {
+		return "", pluginErr
 	}
 	if formatReason == "" {
 		formatReason = "YouTube Music未提供可直接下载的未加密音频"
@@ -266,15 +269,19 @@ func (r *playerResponse) audioCandidates() ([]audioCandidate, string) {
 }
 
 func validAudioURL(u *url.URL) bool {
-	return u != nil && u.Scheme == "https" && u.User == nil &&
-		strings.HasSuffix(strings.ToLower(u.Hostname()), ".googlevideo.com")
+	if u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return false
+	}
+	const suffix = ".googlevideo.com"
+	host := strings.ToLower(u.Hostname())
+	return len(host) > len(suffix) && strings.HasSuffix(host, suffix) && host[0] != '.'
 }
 
 func solverLoadError(err error) error {
 	if pluginErr, ok := errors.AsType[*pluginsdk.Error](err); ok {
 		return pluginErr
 	}
-	return &audioDecodeError{reason: "无法获取或解析YouTube Music播放器脚本", stop: true}
+	return &audioDecodeError{reason: "无法获取或解析YouTube Music播放器脚本"}
 }
 
 func (p *provider) decodeAudioCandidate(candidate audioCandidate, loader *solverLoader) (string, error) {
@@ -308,36 +315,39 @@ func (p *provider) decodeAudioCandidate(candidate audioCandidate, loader *solver
 	if query.Has("s") {
 		return "", &audioDecodeError{reason: "YouTube Music音频仍受签名保护"}
 	}
+	challenge := query.Get("n")
+	rewriteQuery := false
 	if hasCipher {
+		if signatureParam == "" {
+			signatureParam = "signature"
+		}
+		if signatureParam == "s" || signatureParam == "n" {
+			return "", &audioDecodeError{reason: "YouTube Music音频签名参数无效"}
+		}
 		solver, err := loader.get()
 		if err != nil {
 			return "", solverLoadError(err)
 		}
 		signature, err := solver.Signature(encrypted)
 		if err != nil {
-			return "", &audioDecodeError{reason: "无法解析YouTube Music音频签名", stop: true}
-		}
-		if signatureParam == "" {
-			signatureParam = "signature"
+			return "", &audioDecodeError{reason: "无法解析YouTube Music音频签名"}
 		}
 		query.Set(signatureParam, signature)
+		rewriteQuery = true
 	}
-	hasN := query.Has("n")
-	if hasN {
+	if challenge != "" {
 		solver, err := loader.get()
 		if err != nil {
 			return "", solverLoadError(err)
 		}
-		challenge := query.Get("n")
-		if challenge != "" {
-			solved, err := solver.N(challenge)
-			if err != nil {
-				return "", &audioDecodeError{reason: "无法解析YouTube Music音频参数", stop: true}
-			}
-			query.Set("n", solved)
+		solved, err := solver.N(challenge)
+		if err != nil {
+			return "", &audioDecodeError{reason: "无法解析YouTube Music音频参数"}
 		}
+		query.Set("n", solved)
+		rewriteQuery = true
 	}
-	if hasCipher || hasN {
+	if rewriteQuery {
 		u.RawQuery = query.Encode()
 	}
 	if !validAudioURL(u) || u.Query().Has("s") {

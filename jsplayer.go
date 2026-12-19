@@ -24,18 +24,81 @@ type jsTok struct {
 	rawChar    byte
 }
 
+type jsTemplateState struct {
+	inExpr     bool
+	braceDepth int
+}
+
 type jsLexer struct {
-	src     []byte
-	pos     int
-	end     int
-	regexOK bool
+	src             []byte
+	pos             int
+	end             int
+	regexOK         bool
+	controlWord     bool
+	pendingFunction bool
+	blockIntro      bool
+	lastParenKind   uint8
+	parenKinds      []uint8
+	braceKinds      []uint8
+	templates       []jsTemplateState
+	resumeTemplate  bool
 }
 
 func newJSLexer(src []byte, start, end int) *jsLexer {
 	return &jsLexer{src: src, pos: start, end: end, regexOK: true}
 }
 
+func (l *jsLexer) resetContext() {
+	l.controlWord = false
+	l.pendingFunction = false
+	l.blockIntro = false
+}
+
+func (l *jsLexer) scanTemplate() jsTok {
+	start := l.pos
+	for l.pos < l.end {
+		c := l.src[l.pos]
+		if c == '\\' {
+			l.pos += 2
+			continue
+		}
+		if c == '`' {
+			l.pos++
+			if n := len(l.templates); n > 0 {
+				l.templates = l.templates[:n-1]
+			}
+			l.regexOK = false
+			return jsTok{kind: tokString, start: start, end: l.pos}
+		}
+		if c == '$' && l.pos+1 < l.end && l.src[l.pos+1] == '{' {
+			l.pos += 2
+			if n := len(l.templates); n > 0 {
+				top := &l.templates[n-1]
+				top.inExpr = true
+				top.braceDepth = 0
+			}
+			l.regexOK = true
+			l.lastParenKind = 0
+			l.resetContext()
+			return jsTok{kind: tokPunct, start: l.pos - 1, end: l.pos}
+		}
+		l.pos++
+	}
+	if l.pos > l.end {
+		l.pos = l.end
+	}
+	if n := len(l.templates); n > 0 {
+		l.templates = l.templates[:n-1]
+	}
+	l.regexOK = false
+	return jsTok{kind: tokString, start: start, end: l.pos}
+}
+
 func (l *jsLexer) next() jsTok {
+	if l.resumeTemplate {
+		l.resumeTemplate = false
+		return l.scanTemplate()
+	}
 	for l.pos < l.end {
 		c := l.src[l.pos]
 		if c <= ' ' {
@@ -75,7 +138,31 @@ func (l *jsLexer) next() jsTok {
 		for l.pos < l.end && isJSIdentPart(l.src[l.pos]) {
 			l.pos++
 		}
-		l.regexOK = identAllowsRegex(l.src[start:l.pos])
+		word := l.src[start:l.pos]
+		l.regexOK = identAllowsRegex(word)
+		l.lastParenKind = 0
+		if l.pendingFunction {
+			l.controlWord = false
+			l.blockIntro = false
+			return jsTok{kind: tokIdent, start: start, end: l.pos}
+		}
+		switch {
+		case bytes.Equal(word, []byte("function")):
+			l.pendingFunction = true
+			l.controlWord = false
+			l.blockIntro = false
+		case bytes.Equal(word, []byte("if")) || bytes.Equal(word, []byte("for")) ||
+			bytes.Equal(word, []byte("while")) || bytes.Equal(word, []byte("with")) ||
+			bytes.Equal(word, []byte("switch")) || bytes.Equal(word, []byte("catch")):
+			l.controlWord = true
+			l.blockIntro = false
+		case bytes.Equal(word, []byte("else")) || bytes.Equal(word, []byte("try")) ||
+			bytes.Equal(word, []byte("finally")) || bytes.Equal(word, []byte("do")):
+			l.blockIntro = true
+			l.controlWord = false
+		default:
+			l.resetContext()
+		}
 		return jsTok{kind: tokIdent, start: start, end: l.pos}
 	}
 	if isDigit(c) || (c == '.' && l.pos+1 < l.end && isDigit(l.src[l.pos+1])) {
@@ -89,6 +176,8 @@ func (l *jsLexer) next() jsTok {
 			break
 		}
 		l.regexOK = false
+		l.lastParenKind = 0
+		l.resetContext()
 		return jsTok{kind: tokNumber, start: start, end: l.pos}
 	}
 	if c == '\'' || c == '"' {
@@ -105,23 +194,16 @@ func (l *jsLexer) next() jsTok {
 			}
 		}
 		l.regexOK = false
+		l.lastParenKind = 0
+		l.resetContext()
 		return jsTok{kind: tokString, start: start, end: l.pos}
 	}
 	if c == '`' {
 		l.pos++
-		for l.pos < l.end {
-			ch := l.src[l.pos]
-			l.pos++
-			if ch == '\\' && l.pos < l.end {
-				l.pos++
-				continue
-			}
-			if ch == '`' {
-				break
-			}
-		}
-		l.regexOK = false
-		return jsTok{kind: tokString, start: start, end: l.pos}
+		l.templates = append(l.templates, jsTemplateState{})
+		l.lastParenKind = 0
+		l.resetContext()
+		return l.scanTemplate()
 	}
 	if c == '/' && l.regexOK {
 		l.pos++
@@ -145,6 +227,8 @@ func (l *jsLexer) next() jsTok {
 			l.pos++
 		}
 		l.regexOK = false
+		l.lastParenKind = 0
+		l.resetContext()
 		return jsTok{kind: tokRegex, start: start, end: l.pos}
 	}
 	length := 1
@@ -153,7 +237,7 @@ func (l *jsLexer) next() jsTok {
 			length = 4
 		} else if l.pos+2 < l.end && string(l.src[l.pos:l.pos+3]) == ">>>" {
 			length = 3
-		} else if l.pos+2 < l.end && (string(l.src[l.pos:l.pos+3]) == ">>=") {
+		} else if l.pos+2 < l.end && string(l.src[l.pos:l.pos+3]) == ">>=" {
 			length = 3
 		} else if l.pos+1 < l.end && (l.src[l.pos+1] == '>' || l.src[l.pos+1] == '=') {
 			length = 2
@@ -195,7 +279,78 @@ func (l *jsLexer) next() jsTok {
 	}
 	l.pos += length
 	op := l.src[start:l.pos]
-	l.regexOK = !(len(op) == 1 && (op[0] == ')' || op[0] == ']' || op[0] == '}')) && string(op) != "++" && string(op) != "--"
+	if len(op) == 1 {
+		switch op[0] {
+		case '(':
+			kind := uint8(0)
+			if l.controlWord {
+				kind = 1
+			} else if l.pendingFunction {
+				kind = 2
+			}
+			l.parenKinds = append(l.parenKinds, kind)
+			l.lastParenKind = 0
+			l.regexOK = true
+			l.resetContext()
+		case ')':
+			kind := uint8(0)
+			if n := len(l.parenKinds); n > 0 {
+				kind = l.parenKinds[n-1]
+				l.parenKinds = l.parenKinds[:n-1]
+			}
+			l.lastParenKind = kind
+			l.regexOK = kind == 1
+			l.resetContext()
+		case '{':
+			block := uint8(0)
+			if l.lastParenKind == 1 || l.lastParenKind == 2 || l.blockIntro {
+				block = 1
+			}
+			l.braceKinds = append(l.braceKinds, block)
+			if n := len(l.templates); n > 0 && l.templates[n-1].inExpr {
+				l.templates[n-1].braceDepth++
+			}
+			l.lastParenKind = 0
+			l.regexOK = true
+			l.resetContext()
+		case '}':
+			closedTemplate := false
+			if n := len(l.templates); n > 0 && l.templates[n-1].inExpr {
+				top := &l.templates[n-1]
+				if top.braceDepth == 0 {
+					top.inExpr = false
+					l.resumeTemplate = true
+					closedTemplate = true
+				} else {
+					top.braceDepth--
+				}
+			}
+			if closedTemplate {
+				l.regexOK = false
+			} else {
+				block := uint8(0)
+				if n := len(l.braceKinds); n > 0 {
+					block = l.braceKinds[n-1]
+					l.braceKinds = l.braceKinds[:n-1]
+				}
+				l.regexOK = block == 1
+			}
+			l.lastParenKind = 0
+			l.resetContext()
+		case ']':
+			l.regexOK = false
+			l.lastParenKind = 0
+			l.resetContext()
+		default:
+			l.regexOK = true
+			l.lastParenKind = 0
+			l.resetContext()
+		}
+	} else {
+		l.regexOK = !bytes.Equal(op, []byte("++")) && !bytes.Equal(op, []byte("--"))
+		l.lastParenKind = 0
+		l.resetContext()
+	}
 	return jsTok{kind: tokPunct, start: start, end: l.pos}
 }
 
@@ -310,10 +465,51 @@ func consumeSimpleRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt) {
 	}
 }
 
+func braceContinuesExpression(src []byte, t jsTok) bool {
+	if t.kind != tokPunct {
+		return false
+	}
+	if t.end-t.start != 1 {
+		return true
+	}
+	switch src[t.start] {
+	case ';', ',', '.', '(', '[', '?', ':', '+', '-', '*', '/', '%', '&', '|', '^', '!', '~', '=', '<', '>':
+		return true
+	}
+	return false
+}
+
+func consumeParenGroup(ts *tokStream, src []byte, stmt *jsStmt) bool {
+	open := ts.next()
+	if open.kind == tokEOF {
+		stmt.end = open.end
+		return false
+	}
+	stmt.end = open.end
+	if !tokIsPunct(src, open, "(") {
+		return false
+	}
+	depth := 1
+	for depth > 0 {
+		t := ts.next()
+		if t.kind == tokEOF {
+			return false
+		}
+		if tokPunctChar(src, t, '(') {
+			depth++
+		} else if tokPunctChar(src, t, ')') {
+			depth--
+		}
+		stmt.end = t.end
+	}
+	return true
+}
+
 func consumeCompoundRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt, root string) {
 	depth := 0
 	stmt.end = lastEnd
 	doWhileConsumed := false
+	finished := false
 	continueAfter := func() bool {
 		t := ts.peek()
 		if t.kind == tokEOF {
@@ -337,6 +533,12 @@ func consumeCompoundRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt, r
 				ts.next()
 				stmt.end = t.end
 				doWhileConsumed = true
+				consumeParenGroup(ts, src, stmt)
+				if next := ts.peek(); tokPunctChar(src, next, ';') {
+					ts.next()
+					stmt.end = next.end
+				}
+				finished = true
 				return true
 			}
 		}
@@ -352,6 +554,9 @@ func consumeCompoundRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt, r
 			stmt.end = t.end
 			if continueAfter() {
 				lastEnd = stmt.end
+				if finished {
+					return
+				}
 				continue
 			}
 			return
@@ -363,6 +568,12 @@ func consumeCompoundRest(ts *tokStream, src []byte, lastEnd int, stmt *jsStmt, r
 		if wasCloseBrace && depth == 0 {
 			if continueAfter() {
 				lastEnd = stmt.end
+				if finished {
+					return
+				}
+				continue
+			}
+			if braceContinuesExpression(src, ts.peek()) {
 				continue
 			}
 			return
@@ -511,8 +722,12 @@ func findPlayerBody(src []byte) (int, int, bool) {
 		}
 		if tokWord(src, t, "function") && tokIsPunct(src, prev, "(") {
 			open := ts.next()
+			if open.kind == tokIdent {
+				open = ts.next()
+			}
 			if !tokIsPunct(src, open, "(") {
-				return 0, 0, false
+				prev = open
+				continue
 			}
 			depth := 1
 			for depth > 0 {
@@ -524,10 +739,12 @@ func findPlayerBody(src []byte) (int, int, bool) {
 			}
 			body := ts.next()
 			if !tokIsPunct(src, body, "{") {
-				return 0, 0, false
+				prev = body
+				continue
 			}
 			start := body.end
 			brace := 1
+			var closeBrace jsTok
 			for brace > 0 {
 				p := ts.next()
 				if p.kind == tokEOF {
@@ -538,10 +755,19 @@ func findPlayerBody(src []byte) (int, int, bool) {
 				} else if tokPunctChar(src, p, '}') {
 					brace--
 					if brace == 0 {
-						return start, p.start, true
+						closeBrace = p
 					}
 				}
 			}
+			// 只选调用参数为 _yt_player 的顶层 IIFE，跳过前置的具名辅助函数或其他 IIFE。
+			closeCall := ts.next()
+			openArgs := ts.next()
+			arg := ts.next()
+			if tokIsPunct(src, closeCall, ")") && tokIsPunct(src, openArgs, "(") && tokWord(src, arg, "_yt_player") {
+				return start, closeBrace.start, true
+			}
+			prev = arg
+			continue
 		}
 		prev = t
 	}
@@ -635,7 +861,7 @@ func hasDirectAlrYesCall(src []byte, stmt jsStmt) bool {
 				return false
 			}
 			if stmtStart && t.kind == tokIdent && !isKeywordWord(src, t) {
-				if matchedAlrYesCall(src, toks, i, len(toks)) {
+				if matchedAlrYesCall(src, toks, i) {
 					return true
 				}
 				stmtStart = false
@@ -673,9 +899,9 @@ func hasDirectAlrYesCall(src []byte, stmt jsStmt) bool {
 	return false
 }
 
-func matchedAlrYesCall(src []byte, toks []jsTok, i, limit int) bool {
+func matchedAlrYesCall(src []byte, toks []jsTok, i int) bool {
 	// IDENT . IDENT ( "alr" , "yes" ) ;?
-	if i+9 >= len(toks) {
+	if i+7 >= len(toks) {
 		return false
 	}
 	if toks[i].kind != tokIdent || !isPunctTok(src, toks[i+1], '.') || toks[i+2].kind != tokIdent ||
@@ -837,7 +1063,7 @@ var url=cand("https://youtube.com/watch?v=yt-dlp-wins","s",kind==="sig"?encodeUR
 url.set("n",kind==="n"?input:void 0);
 var proto=Object.getPrototypeOf(url);
 var keys=Object.keys(proto).concat(Object.getOwnPropertyNames(proto));
-for(var i=0;i<keys.length;i++){var key=keys[i];if(key!=="constructor"&&key!=="set"&&key!=="get"&&key!=="clone"){url[key]();break;}}
+for(var i=0;i<keys.length;i++){var key=keys[i];if(key!=="constructor"&&key!=="set"&&key!=="get"&&key!=="clone"&&typeof url[key]==="function"){url[key]();break;}}
 var s=url.get("s");
 return kind==="sig"?(s?decodeURIComponent(s):null):(url.get("n")==null?null:url.get("n"));
 }};
@@ -953,6 +1179,9 @@ func analyzeSpan(src []byte, stmt jsStmt) (map[string]struct{}, map[string]struc
 				if c == ')' || c == ']' || c == '}' {
 					if depth > 0 {
 						depth--
+					}
+					for len(decls) > 0 && decls[len(decls)-1].depth > depth {
+						decls = decls[:len(decls)-1]
 					}
 				} else if c == '(' || c == '[' || c == '{' {
 					depth++

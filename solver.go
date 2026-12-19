@@ -16,11 +16,21 @@ import (
 const solverCacheKey = "player_solver"
 const solverCachePrefix = "solver1:"
 
+// 播放器脚本当前约3MiB，裁剪结果约200KiB。限制避免外部响应或缓存异常在
+// 默认128MiB的插件实例中同时占用脚本、裁剪结果和goja编译/运行堆。
+const (
+	maxVersionScriptBytes = 512 << 10
+	maxPlayerScriptBytes  = 8 << 20
+	maxReducedSolverBytes = 2 << 20
+)
+
 var playerVersionPattern = regexp.MustCompile(`player\\?/([0-9a-fA-F]{8})\\?/`)
 
 type jsSolver struct {
 	program *goja.Program
 	vm      *goja.Runtime
+	ym      *goja.Object
+	solveFn goja.Callable
 	sigMemo map[string]string
 	nMemo   map[string]string
 }
@@ -54,7 +64,16 @@ func (s *jsSolver) init() error {
 	if _, err := vm.RunProgram(s.program); err != nil {
 		return fmt.Errorf("执行播放器求解代码失败: %w", err)
 	}
-	s.vm = vm
+	ym := vm.Get("__YM")
+	if ym == nil || goja.IsUndefined(ym) || goja.IsNull(ym) {
+		return errors.New("播放器求解入口不可用")
+	}
+	obj := ym.ToObject(vm)
+	solveFn, ok := goja.AssertFunction(obj.Get("solve"))
+	if !ok {
+		return errors.New("播放器求解入口不可调用")
+	}
+	s.vm, s.ym, s.solveFn = vm, obj, solveFn
 	return nil
 }
 
@@ -62,16 +81,7 @@ func (s *jsSolver) solve(kind, input string) (string, error) {
 	if err := s.init(); err != nil {
 		return "", err
 	}
-	ym := s.vm.Get("__YM")
-	if ym == nil || goja.IsUndefined(ym) || goja.IsNull(ym) {
-		return "", errors.New("播放器求解入口不可用")
-	}
-	obj := ym.ToObject(s.vm)
-	solve, ok := goja.AssertFunction(obj.Get("solve"))
-	if !ok {
-		return "", errors.New("播放器求解入口不可调用")
-	}
-	value, err := solve(obj, s.vm.ToValue(kind), s.vm.ToValue(input))
+	value, err := s.solveFn(s.ym, s.vm.ToValue(kind), s.vm.ToValue(input))
 	if err != nil {
 		return "", err
 	}
@@ -124,7 +134,22 @@ func decodeSolverCache(raw []byte) (string, []byte, bool) {
 	if !ok || !bytes.HasPrefix(head, []byte(solverCachePrefix)) {
 		return "", nil, false
 	}
-	return string(head[len(solverCachePrefix):]), code, true
+	version := string(head[len(solverCachePrefix):])
+	if version == "" || len(code) == 0 || len(code) > maxReducedSolverBytes || len(bytes.TrimSpace(code)) == 0 {
+		return "", nil, false
+	}
+	return version, code, true
+}
+
+func readLimitedBody(r io.Reader, limit int64, label string) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("%s超过大小上限", label)
+	}
+	return body, nil
 }
 
 func scriptHTTPError(status int) error {
@@ -143,9 +168,9 @@ func (p *provider) playerVersion() (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", scriptHTTPError(resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimitedBody(resp.Body, maxVersionScriptBytes, "YouTube播放器版本")
 	if err != nil {
-		return "", fmt.Errorf("YouTube播放器版本读取失败")
+		return "", fmt.Errorf("YouTube播放器版本读取失败: %w", err)
 	}
 	match := playerVersionPattern.FindSubmatch(body)
 	if len(match) < 2 {
@@ -164,9 +189,9 @@ func (p *provider) playerScript(version string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, scriptHTTPError(resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimitedBody(resp.Body, maxPlayerScriptBytes, "YouTube播放器脚本")
 	if err != nil {
-		return nil, fmt.Errorf("YouTube播放器脚本读取失败")
+		return nil, fmt.Errorf("YouTube播放器脚本读取失败: %w", err)
 	}
 	return body, nil
 }
@@ -176,11 +201,13 @@ func (p *provider) loadJSSolver(c *pluginsdk.Context) (*jsSolver, error) {
 	if err != nil {
 		return nil, err
 	}
+	var oldCache []byte
 	if c != nil {
 		raw, found, err := c.KVGet(solverCacheKey)
 		if err != nil {
 			c.Log(pluginsdk.LevelWarn, "读取YouTube Music播放器求解缓存失败")
 		} else if found {
+			oldCache = raw
 			if cachedVersion, code, ok := decodeSolverCache(raw); ok && cachedVersion == version {
 				if solver, err := newJSSolver(string(code)); err == nil && solver.init() == nil {
 					return solver, nil
@@ -196,6 +223,9 @@ func (p *provider) loadJSSolver(c *pluginsdk.Context) (*jsSolver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("YouTube音乐播放器脚本解析失败: %w", err)
 	}
+	if len(reduced) == 0 || len(reduced) > maxReducedSolverBytes {
+		return nil, fmt.Errorf("YouTube音乐播放器求解代码大小无效")
+	}
 	solver, err := newJSSolver(string(reduced))
 	if err != nil {
 		return nil, fmt.Errorf("YouTube音乐播放器求解代码无效: %w", err)
@@ -204,7 +234,7 @@ func (p *provider) loadJSSolver(c *pluginsdk.Context) (*jsSolver, error) {
 		return nil, fmt.Errorf("YouTube音乐播放器求解代码执行失败: %w", err)
 	}
 	if c != nil {
-		if err := c.KVSet(solverCacheKey, encodeSolverCache(version, reduced)); err != nil {
+		if _, err := c.KVCompareAndSwap(solverCacheKey, oldCache, encodeSolverCache(version, reduced)); err != nil {
 			c.Log(pluginsdk.LevelWarn, "保存YouTube Music播放器求解缓存失败")
 		}
 	}
