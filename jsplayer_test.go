@@ -37,6 +37,16 @@ func TestAnalyzeSpanLexerEdges(t *testing.T) {
 		{"arrow ASI regex", "var f=()=>{}\n/[\"']/.test(x);", []string{"x"}},
 		{"class method shorthand block regex", `class C { m() { { a(); } /["']/.test(x); } }`, []string{"a", "x"}},
 		{"for header object division", `for (; { a: 1 } / 2; ) {} var dep=foo;`, []string{"foo"}},
+		{"class field nested class extends call", `class C { x = class D extends fn() { m() { { a(); } /["']/.test(y); } } z = { b: 1 } / 2; dep = foo; }`, []string{"fn", "a", "y", "foo"}},
+		{"class field named class", `class C { class = { a: 1 } / 2; dep = foo; }`, []string{"foo"}},
+		{"class method named class", `class C { class() {} y = { a: 1 } / 2; dep = foo; }`, []string{"foo"}},
+		{"class method class no leak", `class C { class() {} class() {} } { var x = { a: 1 } / 2; var dep = foo; }`, []string{"foo"}},
+		{"class field named switch", `class C { switch = { a: 1 } / 2; dep = foo; }`, []string{"foo"}},
+		{"nested switch outer case block", `switch ((function(){ switch (a) { case 1: return 1; } })()) { case 1: { b(); } /["']/.test(x); }`, []string{"a", "b", "x"}},
+		{"nested switch outer case ternary", `switch (v) { case (function(){ switch (a) { case 1: return 1; } })(): { b(); } /["']/.test(x); }`, []string{"a", "b", "x"}},
+		{"object shorthand method regex", `var o = { m() { { a(); } /["']/.test(x); } };`, []string{"a", "x"}},
+		{"object shorthand method labeled block regex", `var o = { m() { L: { a(); } /["']/.test(x); } };`, []string{"a", "x"}},
+		{"switch default after ASI", "switch (v) { case 1: a()\n default: { b(); } /[\"']/.test(x); }", []string{"a", "b", "x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refs, members := analyzeSpan([]byte(tc.code), jsStmt{start: 0, end: len(tc.code)})

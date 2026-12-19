@@ -37,36 +37,37 @@ type classState struct {
 	parenDepth   int
 	bracketDepth int
 	braceDepth   int
+	justClass    bool
+}
+
+type caseState struct {
+	parenDepth   int
+	bracketDepth int
+	braceDepth   int
+	ternary      int
 }
 
 type jsLexer struct {
-	src                []byte
-	pos                int
-	end                int
-	regexOK            bool
-	controlWord        bool
-	pendingFunction    bool
-	pendingSwitch      bool
-	switchParenDepth   int
-	switchBracketDepth int
-	switchBraceDepth   int
-	blockIntro         bool
-	prevDot            bool
-	lastParenKind      uint8
-	parenKinds         []uint8
-	parenBraceDepths   []int
-	braceKinds         []uint8
-	templates          []jsTemplateState
-	stmtBoundary       bool
-	bracketDepth       int
-	classStack         []classState
-	pendingLabel       bool
-	pendingCase        bool
-	caseParenDepth     int
-	caseBracketDepth   int
-	caseBraceDepth     int
-	caseTernary        int
-	pendingArrow       bool
+	src              []byte
+	pos              int
+	end              int
+	regexOK          bool
+	controlWord      bool
+	switchWord       bool
+	pendingFunction  bool
+	blockIntro       bool
+	prevDot          bool
+	lastParenKind    uint8
+	parenKinds       []uint8
+	parenBraceDepths []int
+	braceKinds       []uint8
+	templates        []jsTemplateState
+	stmtBoundary     bool
+	bracketDepth     int
+	classStack       []classState
+	pendingLabel     bool
+	caseStack        []caseState
+	pendingArrow     bool
 }
 
 func newJSLexer(src []byte, start, end int) *jsLexer {
@@ -75,6 +76,7 @@ func newJSLexer(src []byte, start, end int) *jsLexer {
 
 func (l *jsLexer) resetContext() {
 	l.controlWord = false
+	l.switchWord = false
 	l.pendingFunction = false
 	l.blockIntro = false
 }
@@ -94,11 +96,11 @@ func (l *jsLexer) popClassIfAtDepth() {
 }
 
 func (l *jsLexer) atCaseDepth() bool {
-	return len(l.parenKinds) == l.caseParenDepth && l.bracketDepth == l.caseBracketDepth && len(l.braceKinds) == l.caseBraceDepth
-}
-
-func (l *jsLexer) atSwitchDepth() bool {
-	return len(l.parenKinds) == l.switchParenDepth && l.bracketDepth == l.switchBracketDepth && len(l.braceKinds) == l.switchBraceDepth
+	if len(l.caseStack) == 0 {
+		return false
+	}
+	top := l.caseStack[len(l.caseStack)-1]
+	return len(l.parenKinds) == top.parenDepth && l.bracketDepth == top.bracketDepth && len(l.braceKinds) == top.braceDepth
 }
 
 func (l *jsLexer) scanTemplateChunk(start int, head bool) jsTok {
@@ -195,6 +197,9 @@ func (l *jsLexer) next() jsTok {
 	}
 	start := l.pos
 	c := l.src[l.pos]
+	if len(l.classStack) > 0 && l.classStack[len(l.classStack)-1].justClass && c != '(' && c != '{' {
+		l.classStack[len(l.classStack)-1].justClass = false
+	}
 	wasStmtBoundary := l.stmtBoundary
 	wasPendingLabel := l.pendingLabel
 	arrowPending := l.pendingArrow
@@ -228,7 +233,7 @@ func (l *jsLexer) next() jsTok {
 			l.blockIntro = false
 		case bytes.Equal(word, []byte("class")):
 			l.classStack = append(l.classStack, classState{
-				parenDepth: len(l.parenKinds), bracketDepth: l.bracketDepth, braceDepth: len(l.braceKinds),
+				parenDepth: len(l.parenKinds), bracketDepth: l.bracketDepth, braceDepth: len(l.braceKinds), justClass: true,
 			})
 			l.pendingFunction = false
 			l.controlWord = false
@@ -238,11 +243,8 @@ func (l *jsLexer) next() jsTok {
 			l.controlWord = true
 			l.blockIntro = false
 		case bytes.Equal(word, []byte("switch")):
-			l.controlWord = true
-			l.pendingSwitch = true
-			l.switchParenDepth = len(l.parenKinds)
-			l.switchBracketDepth = l.bracketDepth
-			l.switchBraceDepth = len(l.braceKinds)
+			l.switchWord = true
+			l.controlWord = false
 			l.blockIntro = false
 		case bytes.Equal(word, []byte("catch")):
 			l.controlWord = true
@@ -258,13 +260,15 @@ func (l *jsLexer) next() jsTok {
 			l.stmtBoundary = true
 		}
 		if bytes.Equal(word, []byte("case")) && len(l.braceKinds) > 0 && l.braceKinds[len(l.braceKinds)-1] == 5 {
-			l.pendingCase = true
-			l.caseParenDepth = len(l.parenKinds)
-			l.caseBracketDepth = l.bracketDepth
-			l.caseBraceDepth = len(l.braceKinds)
-			l.caseTernary = 0
+			l.caseStack = append(l.caseStack, caseState{
+				parenDepth: len(l.parenKinds), bracketDepth: l.bracketDepth, braceDepth: len(l.braceKinds),
+			})
 		}
-		l.pendingLabel = wasStmtBoundary
+		if bytes.Equal(word, []byte("default")) && len(l.braceKinds) > 0 && l.braceKinds[len(l.braceKinds)-1] == 5 {
+			l.pendingLabel = true
+		} else {
+			l.pendingLabel = wasStmtBoundary
+		}
 		return jsTok{kind: tokIdent, start: start, end: l.pos}
 	}
 	if isDigit(c) || (c == '.' && l.pos+1 < l.end && isDigit(l.src[l.pos+1])) {
@@ -403,12 +407,17 @@ func (l *jsLexer) next() jsTok {
 	if len(op) == 1 {
 		switch op[0] {
 		case '(':
+			if len(l.classStack) > 0 && l.classStack[len(l.classStack)-1].justClass {
+				l.classStack = l.classStack[:len(l.classStack)-1]
+			}
 			kind := uint8(0)
-			if l.controlWord {
+			if l.switchWord {
+				kind = 3
+			} else if l.controlWord {
 				kind = 1
 			} else if l.pendingFunction {
 				kind = 2
-			} else if len(l.braceKinds) > 0 && l.braceKinds[len(l.braceKinds)-1] == 3 {
+			} else if len(l.braceKinds) > 0 && (l.braceKinds[len(l.braceKinds)-1] == 3 || l.braceKinds[len(l.braceKinds)-1] == 0) {
 				kind = 4
 			}
 			l.parenKinds = append(l.parenKinds, kind)
@@ -443,14 +452,13 @@ func (l *jsLexer) next() jsTok {
 			kind := uint8(0)
 			if arrowPending || l.lastParenKind == 2 {
 				kind = 2
-			} else if l.lastParenKind == 4 {
-				kind = 1
-			} else if l.pendingSwitch && l.atSwitchDepth() {
-				kind = 5
-				l.pendingSwitch = false
 			} else if len(l.classStack) > 0 && l.atClassDepth() {
 				kind = 3
 				l.classStack = l.classStack[:len(l.classStack)-1]
+			} else if l.lastParenKind == 3 {
+				kind = 5
+			} else if l.lastParenKind == 4 {
+				kind = 1
 			} else if l.lastParenKind == 1 || l.blockIntro || wasStmtBoundary {
 				kind = 1
 			}
@@ -475,32 +483,27 @@ func (l *jsLexer) next() jsTok {
 			l.regexOK = kind != 0
 			l.lastParenKind = 0
 			l.stmtBoundary = kind != 0
-			if len(l.classStack) > 0 && len(l.braceKinds) < l.classStack[len(l.classStack)-1].braceDepth {
+			for len(l.classStack) > 0 && len(l.braceKinds) < l.classStack[len(l.classStack)-1].braceDepth {
 				l.classStack = l.classStack[:len(l.classStack)-1]
 			}
-			if l.pendingCase && len(l.braceKinds) < l.caseBraceDepth {
-				l.pendingCase = false
-			}
-			if l.pendingSwitch && len(l.braceKinds) < l.switchBraceDepth {
-				l.pendingSwitch = false
+			for len(l.caseStack) > 0 && len(l.braceKinds) < l.caseStack[len(l.caseStack)-1].braceDepth {
+				l.caseStack = l.caseStack[:len(l.caseStack)-1]
 			}
 			l.resetContext()
 		case ':':
 			colonStartsStatement := wasPendingLabel
-			if l.pendingCase && l.atCaseDepth() {
-				if l.caseTernary > 0 {
-					l.caseTernary--
+			if len(l.caseStack) > 0 && l.atCaseDepth() {
+				top := &l.caseStack[len(l.caseStack)-1]
+				if top.ternary > 0 {
+					top.ternary--
 				} else {
 					colonStartsStatement = true
-					l.pendingCase = false
+					l.caseStack = l.caseStack[:len(l.caseStack)-1]
 				}
 			}
 			l.stmtBoundary = colonStartsStatement
 			l.regexOK = true
 			l.lastParenKind = 0
-			if l.pendingSwitch && l.atSwitchDepth() {
-				l.pendingSwitch = false
-			}
 			l.popClassIfAtDepth()
 			l.resetContext()
 		case ';':
@@ -509,25 +512,19 @@ func (l *jsLexer) next() jsTok {
 			l.stmtBoundary = !inHeader
 			l.regexOK = true
 			l.lastParenKind = 0
-			if l.pendingSwitch && l.atSwitchDepth() {
-				l.pendingSwitch = false
-			}
 			l.popClassIfAtDepth()
-			if l.pendingCase && l.atCaseDepth() {
-				l.pendingCase = false
+			if len(l.caseStack) > 0 && l.atCaseDepth() {
+				l.caseStack = l.caseStack[:len(l.caseStack)-1]
 			}
 			l.resetContext()
 		default:
 			l.regexOK = true
 			l.lastParenKind = 0
-			if op[0] == ',' {
-				if l.pendingSwitch && l.atSwitchDepth() {
-					l.pendingSwitch = false
-				}
+			if string(op) == "=" || op[0] == ',' {
 				l.popClassIfAtDepth()
 			}
-			if op[0] == '?' && l.pendingCase && l.atCaseDepth() {
-				l.caseTernary++
+			if string(op) == "?" && len(l.caseStack) > 0 && l.atCaseDepth() {
+				l.caseStack[len(l.caseStack)-1].ternary++
 			}
 			if op[0] == '*' && l.pendingFunction {
 				l.controlWord = false
