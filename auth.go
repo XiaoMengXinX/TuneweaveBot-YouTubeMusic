@@ -33,7 +33,7 @@ func validCookieHeader(raw string) bool {
 	return err == nil
 }
 
-func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.AuthState, error) {
+func (p *provider) Submit(_ *pluginsdk.Context, key, token string) (*pluginsdk.AuthState, error) {
 	candidate := *p
 	switch key {
 	case "cookie":
@@ -47,15 +47,12 @@ func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.A
 	default:
 		return nil, pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "未知的登录请求")
 	}
-	status, err := candidate.Status(c)
+	state, err := candidate.loginState()
 	if err != nil {
 		return nil, err
 	}
-	if !status.Authenticated {
-		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
-	}
-	if candidate.oauth {
-		return &pluginsdk.AuthState{State: pluginsdk.AuthSuccess}, nil
+	if state != pluginsdk.AuthSuccess || candidate.oauth {
+		return &pluginsdk.AuthState{State: state}, nil
 	}
 	return &pluginsdk.AuthState{
 		State: pluginsdk.AuthSuccess, Credential: candidate.cookie,
@@ -79,11 +76,16 @@ func (p *provider) Apply(c *pluginsdk.Context, credential string) error {
 	return nil
 }
 
-// 访客也能搜索，只有服务端的登录标志能确认凭据有效。
 func (p *provider) Status(*pluginsdk.Context) (pluginsdk.AuthStatus, error) {
 	if !p.oauth && p.cookie == "" {
 		return pluginsdk.AuthStatus{}, nil
 	}
+	state, err := p.loginState()
+	return pluginsdk.AuthStatus{Authenticated: state == pluginsdk.AuthSuccess}, err
+}
+
+// 访客也能搜索，只有服务端的登录标志能确认凭据有效。
+func (p *provider) loginState() (string, error) {
 	var result struct {
 		ResponseContext struct {
 			ServiceTrackingParams     []struct{ Params []struct{ Key, Value string } }
@@ -91,20 +93,31 @@ func (p *provider) Status(*pluginsdk.Context) (pluginsdk.AuthStatus, error) {
 		}
 	}
 	if err := p.post("search", map[string]any{"query": "test", "params": songsFilter}, &result); err != nil {
-		if e, ok := errors.AsType[*pluginsdk.Error](err); ok && e.Code == pluginsdk.CodeAuthRequired {
-			return pluginsdk.AuthStatus{}, nil
+		if errors.Is(err, errInsufficientScope) {
+			return pluginsdk.AuthInsufficientScope, nil
 		}
-		return pluginsdk.AuthStatus{}, err
+		if e, ok := errors.AsType[*pluginsdk.Error](err); ok && e.Code == pluginsdk.CodeAuthRequired {
+			return pluginsdk.AuthExpired, nil
+		}
+		return "", err
 	}
 	if loggedOut := result.ResponseContext.MainAppWebResponseContext.LoggedOut; loggedOut != nil {
-		return pluginsdk.AuthStatus{Authenticated: !*loggedOut}, nil
+		if *loggedOut {
+			return pluginsdk.AuthExpired, nil
+		}
+		return pluginsdk.AuthSuccess, nil
 	}
 	for _, service := range result.ResponseContext.ServiceTrackingParams {
 		for _, param := range service.Params {
-			if param.Key == "logged_in" && (param.Value == "0" || param.Value == "1") {
-				return pluginsdk.AuthStatus{Authenticated: param.Value == "1"}, nil
+			if param.Key == "logged_in" {
+				switch param.Value {
+				case "0":
+					return pluginsdk.AuthExpired, nil
+				case "1":
+					return pluginsdk.AuthSuccess, nil
+				}
 			}
 		}
 	}
-	return pluginsdk.AuthStatus{}, errors.New("YouTube Music未返回登录状态")
+	return "", errors.New("YouTube Music未返回登录状态")
 }

@@ -166,3 +166,30 @@ func TestOAuthLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestOAuthScopeRejection(t *testing.T) {
+	h := plugintest.New(t)
+	call(t, h, "init", map[string]string{"credential": oauthCredential}, nil)
+	for _, tc := range []struct{ body, want string }{
+		{`{"error":{"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}`, pluginsdk.AuthInsufficientScope},
+		{`{"error":{"details":[{"reason":"PERMISSION_DENIED"}]}}`, pluginsdk.AuthExpired},
+	} {
+		h.Transport = transport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		var state pluginsdk.AuthState
+		call(t, h, "auth.submit", map[string]string{"key": oauthCredential}, &state)
+		if state.State != tc.want || state.Credential != "" || state.Persist != nil {
+			t.Fatalf("unexpected authorization result: %s", state.State)
+		}
+		var status pluginsdk.AuthStatus
+		call(t, h, "auth.status", nil, &status)
+		if status.Authenticated {
+			t.Fatal("rejected OAuth still active")
+		}
+		err := h.Call("provider.search", map[string]any{"keyword": "test", "limit": 1}, nil, nil)
+		if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != pluginsdk.CodeAuthRequired {
+			t.Fatalf("unexpected search error: %v", err)
+		}
+	}
+}

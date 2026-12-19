@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.1.0"
+const pluginVersion = "1.1.1"
 const providerName = "youtubemusic"
 const displayName = "YouTube Music"
 const origin = "https://music.youtube.com"
+
+var errInsufficientScope = pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube Music授权范围不足")
 
 var commitSHA, buildTime, updateURL, versionURL string
 
@@ -110,6 +113,9 @@ func (p *provider) post(endpoint string, payload map[string]any, result any) err
 		code := pluginsdk.CodeInternal
 		switch resp.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
+			if p.oauth && resp.StatusCode == http.StatusForbidden && insufficientScope(resp.Body) {
+				return errInsufficientScope
+			}
 			code = pluginsdk.CodeAuthRequired
 		case http.StatusTooManyRequests:
 			code = pluginsdk.CodeRateLimited
@@ -122,4 +128,19 @@ func (p *provider) post(endpoint string, payload map[string]any, result any) err
 		return fmt.Errorf("YouTube Music %s响应格式异常", endpoint)
 	}
 	return nil
+}
+
+func insufficientScope(body io.Reader) bool {
+	var result struct {
+		Error struct{ Details []struct{ Reason string } }
+	}
+	if json.NewDecoder(body).Decode(&result) != nil {
+		return false
+	}
+	for _, detail := range result.Error.Details {
+		if detail.Reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" {
+			return true
+		}
+	}
+	return false
 }

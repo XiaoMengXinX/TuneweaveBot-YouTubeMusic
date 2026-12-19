@@ -29,9 +29,11 @@ cookie = ""
 timeout = 20
 ```
 
-### Google OAuth
+### Google OAuth（实验性）
 
-使用支持YouTube OAuth的宿主和1.1.0或更新的插件。在[Google Cloud](https://console.cloud.google.com/auth/clients)启用YouTube Data API v3，配置授权页面并创建Web应用客户端。如果应用处于外部测试阶段，需将登录账号加入测试用户。此阶段Google签发的刷新令牌通常在7天后失效，需要重新授权。
+当前网页客户端 `WEB_REMIX` 的搜索和播放接口在使用 `youtube.readonly` 时可返回403和 `ACCESS_TOKEN_SCOPE_INSUFFICIENT`。插件1.1.1和配套宿主会提示授权范围不足，并保留已有凭据。改用 `youtube` 管理权限的对照测试仍返回400和 `INVALID_ARGUMENT`。已登录账号遇到权限不足时，插件报告未登录，业务请求返回 `auth_required`。需要登录时可用 `/login ytm token`。
+
+测试OAuth时，使用支持 `AuthInsufficientScope` 的宿主和SDK。在[Google Cloud](https://console.cloud.google.com/auth/clients)启用YouTube Data API v3，配置授权页面并创建Web应用客户端。如果应用处于外部测试阶段，需将登录账号加入测试用户。此阶段Google签发的刷新令牌通常在7天后失效，需要重新授权。
 
 在客户端登记回调地址 `https://panel.example.org/oauth/youtube/callback`，将域名换成面板的实际域名。回调使用面板的协议、域名和端口，从网站根路径开始。反向代理需要把该路径转发到宿主，避免记录包含授权码的查询参数。
 
@@ -44,6 +46,10 @@ timeout = 20
 通过 `/login ytm token` 验证并应用Cookie后，宿主删除当前客户端保存的OAuth令牌。两种凭据都为空时使用访客模式。`timeout`是单次API请求的超时秒数，代理由宿主管理。只在可信的私密会话或管理面板提交有权使用的Cookie。输入单行Cookie值，可带`Cookie:`前缀。Cookie只随发往`https://music.youtube.com`的API请求发送，插件禁止跟随重定向。
 
 插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。验证失败或无法确认登录状态时保留原凭据。新实例优先读取宿主传入的`credential`，其次读取配置，配置为空时读取KV。请保护宿主配置和数据库。
+
+## Spotify备用音源
+
+同时启用支持 `auth_fallback` 的Spotify插件后，Spotify登录失效时可由YouTube Music接替搜索。指定歌曲按歌名、艺人和时长匹配。只有播放接口提供可用音频，宿主才会按YouTube Music来源上传和缓存。
 
 ## 音频与权限
 
