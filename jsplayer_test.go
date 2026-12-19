@@ -27,6 +27,16 @@ func TestAnalyzeSpanLexerEdges(t *testing.T) {
 		{"labeled block regex", `L: {a();}/["']/.test(x);`, []string{"x"}},
 		{"case block regex", `switch(v){case 1:{a();}/["']/.test(x);}`, []string{"x"}},
 		{"arrow body inner block regex", `var f=()=>{ {a();}/["']/.test(x); };`, []string{"x"}},
+		{"object case key", `var o = { case: { a: 1 } / 2, dep: foo };`, []string{"foo"}},
+		{"switch case ternary colon", `switch (v) { case cond ? a : (b): { c(); } /["']/.test(x); }`, []string{"cond", "a", "b", "c", "x"}},
+		{"switch case ternary object division", `switch(v){case c?d:{b:1}/2:e();} /["']/.test(x);`, []string{"c", "d", "e", "x"}},
+		{"class extends function body", `class C extends (function(){ if(a) /["']/.test(x); var b=1; return Base; }) {} /["']/.test(y);`, []string{"a", "x", "Base", "y"}},
+		{"class extends nested class", `class C extends (class Inner {}) {} /["']/.test(x);`, []string{"x"}},
+		{"else labeled block regex", `if (a) b(); else L: { c(); } /["']/.test(x);`, []string{"a", "b", "c", "x"}},
+		{"do labeled block regex", `do L: { { a(); } /["']/.test(x); } while (0);`, []string{"a", "x"}},
+		{"arrow ASI regex", "var f=()=>{}\n/[\"']/.test(x);", []string{"x"}},
+		{"class method shorthand block regex", `class C { m() { { a(); } /["']/.test(x); } }`, []string{"a", "x"}},
+		{"for header object division", `for (; { a: 1 } / 2; ) {} var dep=foo;`, []string{"foo"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refs, members := analyzeSpan([]byte(tc.code), jsStmt{start: 0, end: len(tc.code)})
@@ -216,6 +226,16 @@ func TestCompoundStatementBoundaries(t *testing.T) {
 			"labeled async function declaration does not swallow next statement",
 			`L: async function f(){} var y=1;`,
 			[]string{`L: async function f(){}`, `var y=1;`},
+		},
+		{
+			"else labeled block does not swallow next statement",
+			`if (a) { b(); } else L: { c(); } (x = 1); var y = 2;`,
+			[]string{`if (a) { b(); } else L: { c(); }`, `(x = 1);`, `var y = 2;`},
+		},
+		{
+			"switch in unbraced if does not swallow next statement",
+			`if(a) switch(v){case 1:b()}(x=1); var y=1;`,
+			[]string{`if(a) switch(v){case 1:b()}`, `(x=1);`, `var y=1;`},
 		},
 		{
 			"template statement keeps opening backtick",
