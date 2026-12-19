@@ -15,12 +15,20 @@ func TestAnalyzeSpanLexerEdges(t *testing.T) {
 		{"regex after block", `if(a){b()}/["']/.test(c);`, []string{"a", "b", "c"}},
 		{"template interpolation", "var x=`a${foo}${bar.baz}d`;", []string{"foo", "bar"}},
 		{"declaration leak after brace", `if(a){var x=1}if(b){foo(),bar()}`, []string{"a", "b", "foo", "bar"}},
+		{"regex after property keyword", `obj.in/2;try{}catch{}/["']/.test(x);function* f(){}/["']/.test(y);`, []string{"x", "y"}},
+		{"regex after function star", `function* f(a){return a / 2}/["']/.test(y);`, []string{"y"}},
+		{"destructuring and spread", `const [a,b]=helper;const {x}=g.dep;fn(...dep);`, []string{"helper", "g", "fn", "dep"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			refs, _ := analyzeSpan([]byte(tc.code), jsStmt{start: 0, end: len(tc.code)})
+			refs, members := analyzeSpan([]byte(tc.code), jsStmt{start: 0, end: len(tc.code)})
 			for _, want := range tc.want {
 				if _, ok := refs[want]; !ok {
 					t.Fatalf("missing ref %q in %v", want, refs)
+				}
+			}
+			if tc.name == "destructuring and spread" {
+				if _, ok := members["g.dep"]; !ok {
+					t.Fatalf("missing member g.dep in %v", members)
 				}
 			}
 		})
@@ -48,5 +56,100 @@ func TestFindPlayerBodySkipsNamedFunction(t *testing.T) {
 	start, end, ok := findPlayerBody(src)
 	if !ok || !strings.HasPrefix(string(src[start:end]), "var x=1;") {
 		t.Fatalf("body = %q, ok=%v", src[start:end], ok)
+	}
+}
+
+func TestFindPlayerBodySkipsCallbackBeforeMain(t *testing.T) {
+	src := []byte(`foo(function(){}, (function(g){var x=1;})(_yt_player));`)
+	start, end, ok := findPlayerBody(src)
+	if !ok || !strings.HasPrefix(string(src[start:end]), "var x=1;") {
+		t.Fatalf("body = %q, ok=%v", src[start:end], ok)
+	}
+}
+
+func parseBodyStatements(t *testing.T, body string) ([]byte, []jsStmt) {
+	t.Helper()
+	src := []byte("var _yt_player={};(function(g){" + body + "})(_yt_player);")
+	start, end, ok := findPlayerBody(src)
+	if !ok {
+		t.Fatal("body not recognized")
+	}
+	ts := &tokStream{lex: newJSLexer(src, start, end)}
+	var stmts []jsStmt
+	for {
+		first := ts.next()
+		if first.kind == tokEOF {
+			break
+		}
+		stmt, _ := parseTopLevelStatement(ts, src, first)
+		stmts = append(stmts, stmt)
+	}
+	return src, stmts
+}
+
+func TestCompoundStatementBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		body  string
+		texts []string
+	}{
+		{
+			"nested do in unbraced if",
+			`if(a) do { b(); } while(c); var y=1;`,
+			[]string{`if(a) do { b(); } while(c);`, `var y=1;`},
+		},
+		{
+			"labeled do while",
+			`L: do { b(); } while(c); var y=1;`,
+			[]string{`L: do { b(); } while(c);`, `var y=1;`},
+		},
+		{
+			"do inside block does not consume next while",
+			`if(a){do{b()}while(c)} while(d){e()} var y=1;`,
+			[]string{`if(a){do{b()}while(c)}`, `while(d){e()}`, `var y=1;`},
+		},
+		{
+			"labeled if else",
+			`L: if(a){b()}else{c()}var y=1;`,
+			[]string{`L: if(a){b()}else{c()}`, `var y=1;`},
+		},
+		{
+			"block does not swallow unary statement",
+			`if(a){b()}!c&&d(); var y=1;`,
+			[]string{`if(a){b()}`, `!c&&d();`, `var y=1;`},
+		},
+		{
+			"function expression continues to comma",
+			`if(a)x=function(){},y=1; var z=2;`,
+			[]string{`if(a)x=function(){},y=1;`, `var z=2;`},
+		},
+		{
+			"object literal continues to property",
+			`if(a)x={b:1}.b; var y=1;`,
+			[]string{`if(a)x={b:1}.b;`, `var y=1;`},
+		},
+		{
+			"template in unbraced if",
+			"if(a)x=`p${b}q`; var y=1;",
+			[]string{"if(a)x=`p${b}q`;", `var y=1;`},
+		},
+		{
+			"template statement keeps opening backtick",
+			"`p${b}q`; var y=1;",
+			[]string{"`p${b}q`;", `var y=1;`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, stmts := parseBodyStatements(t, tc.body)
+			if len(stmts) != len(tc.texts) {
+				t.Fatalf("statements = %d, want %d: %#v", len(stmts), len(tc.texts), stmts)
+			}
+			for i, want := range tc.texts {
+				got := strings.TrimSpace(string(src[stmts[i].start:stmts[i].end]))
+				if got != want {
+					t.Fatalf("stmt %d = %q, want %q", i, got, want)
+				}
+			}
+		})
 	}
 }

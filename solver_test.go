@@ -58,7 +58,7 @@ func TestPlayerSolverExtraction(t *testing.T) {
 
 func TestCipherResolveAndSolverCache(t *testing.T) {
 	h := plugintest.New(t)
-	h.Config = map[string]string{"cookie": "SID=session"}
+	h.Config = map[string]string{"cookie": "SAPISID=test; SID=session"}
 	call(t, h, "init", nil, nil)
 	// 语法有效但缺少 __YM.solve 的缓存必须触发重新下载和覆盖。
 	h.KV["player_solver"] = []byte("solver1:12345678\nvar x=1;")
@@ -83,8 +83,8 @@ func TestCipherResolveAndSolverCache(t *testing.T) {
 		}
 		switch {
 		case req.URL.Host == "music.youtube.com" && req.URL.Path == "/youtubei/v1/player":
-			if req.Header.Get("Cookie") != "SID=session" {
-				t.Fatal("music request lost session")
+			if req.Header.Get("Cookie") != "SAPISID=test; SID=session" || !strings.HasPrefix(req.Header.Get("Authorization"), "SAPISIDHASH ") || req.Header.Get("X-Origin") != origin {
+				t.Fatal("music request lost session headers")
 			}
 			return reply(player)
 		case req.URL.Host == "www.youtube.com" && req.URL.Path == "/iframe_api":
@@ -227,10 +227,34 @@ func TestCipherFormatsAndFallbacks(t *testing.T) {
 		}
 	})
 
+	t.Run("reserved sp parameter rejected", func(t *testing.T) {
+		h := plugintest.New(t)
+		call(t, h, "init", nil, nil)
+		cipher := url.Values{
+			"url": {"https://rr1.googlevideo.com/videoplayback?itag=140"},
+			"sp":  {"n"},
+			"s":   {"xyz"},
+		}.Encode()
+		cipherJSON, _ := json.Marshal(cipher)
+		player := `{"playabilityStatus":{"status":"OK"},` + playerDetails + `,"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","signatureCipher":` + string(cipherJSON) + `}]}}`
+		h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host != "music.youtube.com" {
+				t.Fatalf("unexpected request %s", req.URL)
+			}
+			return reply(player)
+		})
+		var out resolved
+		call(t, h, "provider.resolve", input, &out)
+		if out.Track == nil || out.NoAudio == nil || !strings.Contains(out.NoAudio.Reason, "签名参数") {
+			t.Fatalf("unexpected result %+v", out)
+		}
+	})
+
 	t.Run("invalid audio url host", func(t *testing.T) {
 		for _, raw := range []string{
 			"https://rr1.googlevideo.com:8443/videoplayback",
 			"https://.googlevideo.com/videoplayback",
+			"https://rr1.googlevideo.com:/videoplayback",
 			"http://rr1.googlevideo.com/videoplayback",
 		} {
 			u, err := url.Parse(raw)
@@ -328,5 +352,26 @@ func TestSolverRateLimit(t *testing.T) {
 	err = h.Call("provider.resolve", input, nil, nil)
 	if e, ok := err.(*pluginsdk.Error); !ok || e.Code != pluginsdk.CodeRateLimited {
 		t.Fatalf("unexpected solver rate limit error: %v", err)
+	}
+}
+
+func TestSolverCacheAndBodyBounds(t *testing.T) {
+	if _, _, ok := decodeSolverCache([]byte("solver1:\nvar x=1;")); ok {
+		t.Fatal("accepted empty cache version")
+	}
+	if _, _, ok := decodeSolverCache([]byte("solver1:12345678\n")); ok {
+		t.Fatal("accepted empty cache code")
+	}
+	huge := append([]byte("solver1:12345678\n"), make([]byte, maxReducedSolverBytes+1)...)
+	if _, _, ok := decodeSolverCache(huge); ok {
+		t.Fatal("accepted oversized cache code")
+	}
+	body, err := readLimitedBody(strings.NewReader("abcd"), 3, "test")
+	if err == nil || body != nil {
+		t.Fatalf("oversized body accepted: %q %v", body, err)
+	}
+	body, err = readLimitedBody(strings.NewReader("abc"), 3, "test")
+	if err != nil || string(body) != "abc" {
+		t.Fatalf("valid body rejected: %q %v", body, err)
 	}
 }

@@ -269,7 +269,7 @@ func (r *playerResponse) audioCandidates() ([]audioCandidate, string) {
 }
 
 func validAudioURL(u *url.URL) bool {
-	if u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+	if u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.EqualFold(u.Host, u.Hostname()) {
 		return false
 	}
 	const suffix = ".googlevideo.com"
