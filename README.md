@@ -107,8 +107,6 @@ TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
 
 ## 发布
 
-插件独立维护版本号。日常修复和兼容性功能调整默认递增补丁号（Z），集中发布一组新功能时再递增次版本号（Y）。不兼容的ABI或配置变更递增主版本号（X）。
-
 向 `main` 推送代码、向该分支提交PR或手动运行Plugin工作流时，GitHub Actions会运行检查和测试，并上传可供下载的构建产物。
 
 发布稳定版时，更新并提交 `main.go` 中的 `pluginVersion`，再推送对应的 `vX.Y.Z` 标签。只有标签推送会触发发布。工作流将Latest更新地址写入插件，核对版本号、commit和压缩包的SHA-256后创建Release。补发旧版时，Latest仍指向最高稳定版本。
