@@ -9,6 +9,9 @@ import (
 )
 
 var videoID = regexp.MustCompile(`^[a-zA-Z0-9_-]{11}$`)
+
+// plainWord 匹配全小写、全大写或首字母大写的纯字母串，随机视频ID几乎不会是这种形态。
+var plainWord = regexp.MustCompile(`^(?:[A-Z]?[a-z]+|[A-Z]+)$`)
 var shareLink = regexp.MustCompile(`(?i)https?://[^\s<>"'，。！？；、（）【】《》“”「」]+`)
 
 func songRef(id string) pluginsdk.Ref {
@@ -43,13 +46,16 @@ func (p *provider) MatchAutomatic(_ *pluginsdk.Context, text string) (*pluginsdk
 
 func matchLink(text string, automatic bool) (*pluginsdk.Ref, bool) {
 	text = strings.TrimSpace(text)
+	bare := true
 	if prefix, value, ok := strings.Cut(text, ":"); ok {
 		switch strings.ToLower(strings.TrimSpace(prefix)) {
 		case "ytm", "ytmusic", "youtubemusic", "yt", "youtube", "ytmsc":
 			text = strings.TrimSpace(value)
+			bare = false
 		}
 	}
-	if videoID.MatchString(text) {
+	// 不带前缀的11位单词（如 Radioactive）是搜索词，交给搜索处理。
+	if videoID.MatchString(text) && !(bare && plainWord.MatchString(text)) {
 		ref := songRef(text)
 		return &ref, false
 	}

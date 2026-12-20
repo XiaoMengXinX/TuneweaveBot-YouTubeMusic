@@ -38,7 +38,13 @@ func TestManifestAndMatch(t *testing.T) {
 			t.Errorf("match %q = %+v", text, out.Ref)
 		}
 	}
-	for _, text := range []string{"hello world", "other:" + id, "https://youtu.be/short", "https://youtu.be.example.org/" + id, "https://fake@youtube.com/watch?v=" + id, "https://music.youtube.com/playlist?list=PLabcdefghijk"} {
+	// 带前缀时单词形态的ID仍按视频ID处理
+	var prefixed struct{ Ref *pluginsdk.Ref }
+	call(t, h, "provider.match", map[string]string{"text": "ytm:Radioactive"}, &prefixed)
+	if prefixed.Ref == nil || prefixed.Ref.ID != "Radioactive" {
+		t.Errorf("prefixed id = %+v", prefixed.Ref)
+	}
+	for _, text := range []string{"hello world", "Radioactive", "unstoppable", "DAYDREAMING", "other:" + id, "https://youtu.be/short", "https://youtu.be.example.org/" + id, "https://fake@youtube.com/watch?v=" + id, "https://music.youtube.com/playlist?list=PLabcdefghijk"} {
 		var out struct{ Ref *pluginsdk.Ref }
 		call(t, h, "provider.match", map[string]string{"text": text}, &out)
 		if out.Ref != nil {
