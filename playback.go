@@ -114,8 +114,8 @@ func (p *provider) publicRequest(req *http.Request) (io.ReadCloser, error) {
 	}
 }
 
-func (p *provider) publicPage(id string) (publicPageInfo, error) {
-	req, err := http.NewRequest(http.MethodGet, watchOrigin+"/watch?v="+url.QueryEscape(id)+"&hl="+url.QueryEscape(p.language), nil)
+func (p *provider) publicPage(id, locale string) (publicPageInfo, error) {
+	req, err := http.NewRequest(http.MethodGet, watchOrigin+"/watch?v="+url.QueryEscape(id)+"&hl="+url.QueryEscape(locale), nil)
 	if err != nil {
 		return publicPageInfo{}, err
 	}
@@ -133,7 +133,6 @@ func (p *provider) publicPage(id string) (publicPageInfo, error) {
 }
 
 func (p *provider) publicPlayerRequest(id string, client publicClient, page publicPageInfo, result *playerResponse) error {
-	client.Language = p.language
 	payload := map[string]any{
 		"videoId": id,
 		"playbackContext": map[string]any{
@@ -186,10 +185,11 @@ func (play *playback) publicFailure(err error) {
 	play.requestErr = cmp.Or(play.requestErr, err)
 }
 
-func (p *provider) publicPlayer(play *playback) {
+func (p *provider) publicPlayer(play *playback, locale string) {
 	id := play.track.ID
-	page, pageErr := p.publicPage(id)
+	page, pageErr := p.publicPage(id, locale)
 	for _, client := range publicPlayerClients {
+		client.Language = locale
 		var alt playerResponse
 		if err := p.publicPlayerRequest(id, client, page, &alt); err != nil {
 			play.publicFailure(err)

@@ -17,6 +17,31 @@ func songRef(id string) pluginsdk.Ref {
 }
 
 func (*provider) Match(_ *pluginsdk.Context, text string) (*pluginsdk.Ref, error) {
+	ref, _ := matchLink(text, false)
+	return ref, nil
+}
+
+func (p *provider) MatchAutomatic(_ *pluginsdk.Context, text string) (*pluginsdk.Ref, error) {
+	ref, checkCategory := matchLink(text, true)
+	if !checkCategory {
+		return ref, nil
+	}
+	var result struct {
+		VideoDetails struct{ VideoID string }
+		Microformat  struct {
+			PlayerMicroformatRenderer struct{ Category string }
+		}
+	}
+	if err := p.webPlayer(ref.ID, &result); err != nil {
+		return nil, err
+	}
+	if result.VideoDetails.VideoID != ref.ID || result.Microformat.PlayerMicroformatRenderer.Category != "Music" {
+		return nil, nil
+	}
+	return ref, nil
+}
+
+func matchLink(text string, automatic bool) (*pluginsdk.Ref, bool) {
 	text = strings.TrimSpace(text)
 	if prefix, value, ok := strings.Cut(text, ":"); ok {
 		switch strings.ToLower(strings.TrimSpace(prefix)) {
@@ -26,15 +51,16 @@ func (*provider) Match(_ *pluginsdk.Context, text string) (*pluginsdk.Ref, error
 	}
 	if videoID.MatchString(text) {
 		ref := songRef(text)
-		return &ref, nil
+		return &ref, false
 	}
 	if !strings.Contains(text, "/") {
-		return nil, nil
+		return nil, false
 	}
 	links := shareLink.FindAllString(text, -1)
 	if len(links) == 0 {
 		links = []string{"https://" + text}
 	}
+	var video *pluginsdk.Ref
 	for _, raw := range links {
 		u, err := url.Parse(strings.TrimRight(raw, ".,!?;)]}"))
 		if err != nil || u.User != nil {
@@ -42,10 +68,15 @@ func (*provider) Match(_ *pluginsdk.Context, text string) (*pluginsdk.Ref, error
 		}
 		if id := linkID(u); videoID.MatchString(id) {
 			ref := songRef(id)
-			return &ref, nil
+			if !automatic || strings.EqualFold(u.Hostname(), "music.youtube.com") {
+				return &ref, false
+			}
+			if video == nil {
+				video = &ref
+			}
 		}
 	}
-	return nil, nil
+	return video, video != nil
 }
 
 func linkID(u *url.URL) string {

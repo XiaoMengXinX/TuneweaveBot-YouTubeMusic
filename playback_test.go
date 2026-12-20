@@ -164,18 +164,20 @@ func TestPublicPlaybackSkipsOKWithoutAudio(t *testing.T) {
 
 func TestPublicPlayerUsesWebpageContext(t *testing.T) {
 	h := plugintest.New(t)
-	h.Config = map[string]string{"language": "zh-TW"}
-	call(t, h, "init", nil, nil)
+	var wantLanguage string
 	page := `{"INNERTUBE_API_KEY":"public-key","VISITOR_DATA":"visitor-data"}`
 	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host == "music.youtube.com" {
-			return reply(localizedReload)
+			if req.URL.Path == "/youtubei/v1/next" {
+				return reply(strings.Replace(localizedQueue, "原名 - Song", "メルト - Melt", 1))
+			}
+			return reply(strings.Replace(localizedReload, "Song", "メルト", 1))
 		}
 		if req.URL.Host != "www.youtube.com" || req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Origin") != "" {
 			t.Fatal("public request carried credentials")
 		}
 		if req.Method == http.MethodGet {
-			if req.URL.Query().Get("hl") != "zh-TW" {
+			if req.URL.Query().Get("hl") != wantLanguage {
 				t.Error("missing configured watch language")
 			}
 			return reply(page)
@@ -190,7 +192,7 @@ func TestPublicPlayerUsesWebpageContext(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload["context"].(map[string]any)["client"].(map[string]any)["hl"] != "zh-TW" {
+		if payload["context"].(map[string]any)["client"].(map[string]any)["hl"] != wantLanguage {
 			t.Error("missing configured public player language")
 		}
 		if payload["contentCheckOk"] != nil || payload["racyCheckOk"] != nil || payload["playbackContext"] == nil {
@@ -198,10 +200,18 @@ func TestPublicPlayerUsesWebpageContext(t *testing.T) {
 		}
 		return reply(playable)
 	})
-	var out resolved
-	call(t, h, "provider.resolve", input, &out)
-	if out.NoAudio != nil || out.Track == nil || out.Track.AudioURL == "" {
-		t.Fatalf("public context request did not resolve: %+v", out)
+	for _, tc := range []struct{ config, language, title string }{
+		{"zh-TW", "zh-TW", "メルト - Melt"},
+		{"auto", "ja", "メルト"},
+	} {
+		h.Config = map[string]string{"language": tc.config}
+		call(t, h, "init", nil, nil)
+		wantLanguage = tc.language
+		var out resolved
+		call(t, h, "provider.resolve", input, &out)
+		if out.NoAudio != nil || out.Track == nil || out.Track.AudioURL == "" || out.Track.Title != tc.title {
+			t.Errorf("unexpected public player result for %s", tc.config)
+		}
 	}
 }
 
@@ -338,6 +348,9 @@ func TestPublicPlaybackRejectsRedirects(t *testing.T) {
 	h := plugintest.New(t)
 	call(t, h, "init", map[string]string{"credential": "SAPISID=main"}, nil)
 	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "music.youtube.com" && req.Method == http.MethodPost && req.URL.Path == "/youtubei/v1/next" {
+			return reply("{}")
+		}
 		if req.URL.Host == "music.youtube.com" && req.Method == http.MethodPost && req.URL.Path == "/youtubei/v1/player" {
 			return reply(reload)
 		}

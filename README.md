@@ -23,7 +23,7 @@ https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/downlo
 | `/login ytm`、`/login ytm token` | 提交Cookie |
 | `/logout ytm` | 清除Bot上所有用户共享的YouTube Music登录会话 |
 
-匹配器识别YouTube Music和YouTube的watch、shorts、embed、v链接、youtu.be短链、11位videoId及带有`ytm:`等前缀的单曲引用。watch链接带有list参数时仍按单曲处理。直接发送YouTube单曲链接即可点歌。使用裸ID时，发送 `/ytmusic <videoId>` 或 `/music ytm <videoId>`。宿主会跳过普通聊天消息中的裸ID。
+匹配器识别YouTube Music和YouTube的watch、shorts、embed、v链接、youtu.be短链、11位videoId及带有`ytm:`等前缀的单曲引用。watch链接带有list参数时仍按单曲处理。在支持 `AutomaticMatcher` 的宿主上，普通消息中的YouTube Music单曲链接可直接点歌。收到其他YouTube链接时，插件匿名查询公开播放器，只对分类为 `Music` 的视频自动点歌。分类缺失或查询失败时静默跳过。主动发送 `/ytmusic <链接>` 时可直接尝试解析，能否播放仍由平台决定。使用裸ID时，发送 `/ytmusic <videoId>` 或 `/music ytm <videoId>`。宿主会跳过普通聊天消息中的裸ID。
 
 搜索使用Songs筛选，按videoId去重并通过continuation翻页。接口只提供游标，`total`表示当前已读页面中确认的歌曲数。歌词来自next的歌词页和browse的正文，按原文写入SDK的`LRC`字段。
 
@@ -34,11 +34,13 @@ https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/downlo
 ```toml
 [plugins.youtubemusic]
 enabled = true
-language = "zh-CN"
+language = "auto"
 timeout = 20
 ```
 
-`language`指定搜索结果和歌曲信息的显示语言，默认简体中文（`zh-CN`）。可改为繁体中文（`zh-TW`）、日语（`ja`）或英语（`en`）等。歌名和艺人名以YouTube提供的版本为准。宿主在同曲匹配时指定的语言优先。修改配置后执行 `/reload`，已缓存的音频和标签不会自动更新。
+`language`默认为`auto`。搜索和播放队列使用简体中文。点歌时，插件按队列歌名中的假名、韩文、汉字、英文字母依次判断播放器语言。歌名含汉字但没有假名或韩文时，还会参考艺人名中的假名和韩文。无法判断时沿用简体中文。仅凭英文译名无法推断歌曲的原始语言。
+
+也可以指定`zh-CN`、`zh-TW`、`ja`、`ko`或`en`等固定语言。宿主在同曲匹配时指定的语言优先。已有配置会保留原值，启用自动选择请改为`language = "auto"`并执行 `/reload`。已缓存的音频和标签不会自动更新。
 
 未登录时，插件以访客身份搜索和播放公开歌曲。使用TuneweaveBot `v1.0.0-beta.14`及以上版本时，默认开启登录检查、关闭登录提醒。可在插件段设置`auth_notify = true`开启提醒。`timeout`是单次API请求的超时秒数，代理由宿主管理。
 
@@ -72,9 +74,9 @@ timeout = 20
 
 ## 音频与权限
 
-插件通过YouTube Music的InnerTube接口查询歌曲。元数据优先来自 `next` 的同曲队列项，缺失时再查询 `player`。歌词复用队列解析逻辑。
+插件先从 `next` 播放队列读取相同videoId的歌名、艺人和专辑。自动选择日语、韩语或英语时优先使用播放器返回的标题，缺失时保留完整队列标题。简体中文和固定语言模式优先使用队列标题。封面和时长优先取自播放器。Bot展示、文件名和音频标签使用同一份歌曲信息。
 
-播放时先查询音乐站的`player`。音乐站要求重载且没有播放许可限制，或已允许播放但所有候选的媒体探测失败时，插件从`www.youtube.com`播放页读取公开上下文，依次尝试Samsung TV、VISIONOS、ANDROID、IOS、旧版TV和WEB，最后检查播放页初始响应。每个客户端都要通过videoId、播放状态、格式及地址检查。公开请求不携带Cookie、Authorization或X-Origin，也禁止跟随重定向。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
+插件用选定的语言查询音乐站的`player`。音乐站要求重载且没有播放许可限制，或已允许播放但所有候选的媒体探测失败时，插件从`www.youtube.com`播放页读取公开上下文，依次尝试Samsung TV、VISIONOS、ANDROID、IOS、旧版TV和WEB，最后检查播放页初始响应。每个客户端都要通过videoId、播放状态、格式及地址检查。公开请求不携带Cookie、Authorization或X-Origin，也禁止跟随重定向。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
 
 登录后音乐站的播放器可能返回状态 `OK`，但音频格式只提供 `signatureCipher`。插件从 `https://www.youtube.com/iframe_api` 读取当前播放器版本，下载对应的 `base.js`，在纯 Go 的 `goja` 运行时中执行裁剪出的签名和 `n` 参数求解代码。裁剪只保留播放器初始化、URL 包装和相关辅助函数，结果按播放器版本缓存在插件KV；版本变化、缓存缺失或无法执行时重新生成。读取播放器脚本的请求不携带Cookie、Authorization或X-Origin。
 

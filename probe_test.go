@@ -117,6 +117,9 @@ func TestDownloadRetryCandidates(t *testing.T) {
 			response := formats
 			h.Transport = transport(func(req *http.Request) (*http.Response, error) {
 				if req.URL.Host == "music.youtube.com" {
+					if req.URL.Path == "/youtubei/v1/next" {
+						return reply(localizedQueue)
+					}
 					if tc.music {
 						return reply(response)
 					}
@@ -153,6 +156,9 @@ func TestDownloadRetryCandidates(t *testing.T) {
 				call(t, h, "provider.resolve", map[string]any{"ref": ref}, &out)
 				if out.Track == nil || out.Track.AudioURL != want || len(probes) != 1 || probes[0] != want {
 					t.Fatal("unexpected audio selection or repeated media probe")
+				}
+				if out.Track.Title != "原名 - Song" || out.Track.Album != "专辑" {
+					t.Fatal("lost queue metadata while selecting audio")
 				}
 				return out.Track.Extra["retry_resolve_data"]
 			}

@@ -13,10 +13,11 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.6.0"
+const pluginVersion = "1.7.0"
 const providerName = "youtubemusic"
 const displayName = "YouTube Music"
 const defaultLanguage = "zh-CN"
+const autoLanguage = "auto"
 const origin = "https://music.youtube.com"
 
 var commitSHA, buildTime, updateURL, versionURL string
@@ -24,7 +25,7 @@ var commitSHA, buildTime, updateURL, versionURL string
 type provider struct {
 	host              *pluginsdk.Context
 	client            *http.Client
-	language          string
+	fixedLanguage     string
 	initialCredential string
 }
 
@@ -43,7 +44,7 @@ func init() {
 			DefaultTagFormat: pluginsdk.TagFormatID3,
 			ConfigSchema: []pluginsdk.ConfigField{
 				{Key: "cookie", Type: "string", Secret: true, Default: "", Comment: "YouTube Music Cookie，留空使用访客模式"},
-				{Key: "language", Type: "string", Default: defaultLanguage, Comment: "YouTube Music显示语言，如zh-CN、zh-TW、ja、en"},
+				{Key: "language", Type: "string", Default: autoLanguage, Comment: "auto按歌名选择播放器语言，也可指定zh-CN、zh-TW、ja、ko、en等"},
 				{Key: "timeout", Type: "int", Default: 20, Comment: "单次YouTube Music API请求的超时秒数"},
 			},
 		},
@@ -66,7 +67,10 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "timeout必须大于0")
 	}
 	p.host = c
-	p.language = cmp.Or(strings.TrimSpace(cfg.Language), defaultLanguage)
+	p.fixedLanguage = strings.TrimSpace(cfg.Language)
+	if strings.EqualFold(p.fixedLanguage, autoLanguage) {
+		p.fixedLanguage = ""
+	}
 	p.client = pluginsdk.NewHTTPClient()
 	p.client.Timeout = time.Duration(cfg.Timeout) * time.Second
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -111,7 +115,7 @@ func (p *provider) postLocale(endpoint string, payload map[string]any, locale st
 
 func (p *provider) musicRequest(endpoint string, payload map[string]any, locale string, cookies cookieSet, result any) ([]*http.Cookie, error) {
 	return p.sendRequest(origin, endpoint, payload, map[string]any{
-		"clientName": "WEB_REMIX", "clientVersion": "1.20261213.16.00", "hl": cmp.Or(locale, p.language), "gl": "US",
+		"clientName": "WEB_REMIX", "clientVersion": "1.20261213.16.00", "hl": cmp.Or(locale, p.fixedLanguage, defaultLanguage), "gl": "US",
 	}, cookies.forPath(musicAPIPath), result)
 }
 

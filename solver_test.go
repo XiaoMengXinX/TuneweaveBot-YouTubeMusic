@@ -82,9 +82,12 @@ func TestCipherResolveAndSolverCache(t *testing.T) {
 			t.Fatal("player script request carried session credentials")
 		}
 		switch {
-		case req.URL.Host == "music.youtube.com" && req.URL.Path == "/youtubei/v1/player":
+		case req.URL.Host == "music.youtube.com" && (req.URL.Path == "/youtubei/v1/player" || req.URL.Path == "/youtubei/v1/next"):
 			if req.Header.Get("Cookie") != "SAPISID=test; SID=session" || !strings.HasPrefix(req.Header.Get("Authorization"), "SAPISIDHASH ") || req.Header.Get("X-Origin") != origin {
 				t.Fatal("music request lost session headers")
+			}
+			if req.URL.Path == "/youtubei/v1/next" {
+				return reply(localizedQueue)
 			}
 			return reply(player)
 		case req.URL.Host == "www.youtube.com" && req.URL.Path == "/iframe_api":

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
@@ -72,12 +73,21 @@ func (r *playerInfo) summary() pluginsdk.TrackSummary {
 	return song
 }
 
+// 队列不可用时可沿用播放器信息。限流和认证失败时停止请求。
+func (p *provider) queueMetadata(ref pluginsdk.Ref) (pluginsdk.TrackSummary, error) {
+	song, _, err := p.queue(ref)
+	if e, ok := errors.AsType[*pluginsdk.Error](err); ok && (e.Code == pluginsdk.CodeRateLimited || e.Code == pluginsdk.CodeAuthRequired) {
+		return song, err
+	}
+	return song, nil
+}
+
 func (p *provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
 	if err := validateRef(ref); err != nil {
 		return nil, err
 	}
-	song, _, err := p.queue(ref)
-	if e, ok := errors.AsType[*pluginsdk.Error](err); ok && (e.Code == pluginsdk.CodeRateLimited || e.Code == pluginsdk.CodeAuthRequired) {
+	song, err := p.queueMetadata(ref)
+	if err != nil {
 		return nil, err
 	}
 	if song.Title == "" {
@@ -113,17 +123,66 @@ func (p *provider) playerMetadata(ref pluginsdk.Ref, locale string) (*pluginsdk.
 	return &song, nil
 }
 
+func textLanguage(text string) string {
+	var hangul, han, english, other bool
+	for _, r := range text {
+		switch {
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			return "ja"
+		case unicode.Is(unicode.Hangul, r):
+			hangul = true
+		case unicode.Is(unicode.Han, r):
+			han = true
+		case 'A' <= r && r <= 'Z' || 'a' <= r && r <= 'z':
+			english = true
+		case unicode.IsLetter(r):
+			other = true
+		}
+	}
+	switch {
+	case hangul:
+		return "ko"
+	case han:
+		return "zh-CN"
+	case english && !other:
+		return "en"
+	}
+	return ""
+}
+
+func (p *provider) playbackLanguage(song pluginsdk.TrackSummary) string {
+	if p.fixedLanguage != "" {
+		return p.fixedLanguage
+	}
+	locale := textLanguage(song.Title)
+	// 汉字歌名本身无法区分中日韩，参考艺人署名中的假名和韩文。
+	if locale == "zh-CN" {
+		if artist := textLanguage(strings.Join(song.Artists, " ")); artist == "ja" || artist == "ko" {
+			return artist
+		}
+	}
+	return cmp.Or(locale, defaultLanguage)
+}
+
 func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 	if err := validateRef(ref); err != nil {
 		return nil, err
 	}
+	song, err := p.queueMetadata(ref)
+	if err != nil {
+		return nil, err
+	}
+	locale := p.playbackLanguage(song)
 	result := new(playerResponse)
-	if err := p.post("player", map[string]any{"videoId": ref.ID}, result); err != nil {
+	if err := p.postLocale("player", map[string]any{"videoId": ref.ID}, locale, result); err != nil {
 		return nil, err
 	}
 	id := result.VideoDetails.VideoID
 	fallback := result.reloadRequested() && (id == "" || id == ref.ID)
 	if !fallback {
+		if result.PlayabilityStatus.Status == "OK" && strings.TrimSpace(result.VideoDetails.Title) == "" {
+			result.VideoDetails.Title = song.Title
+		}
 		if err := result.validate(ref); err != nil {
 			return nil, err
 		}
@@ -141,13 +200,23 @@ func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 	if id == ref.ID {
 		play.fillMetadata(&result.playerInfo)
 	}
-	if !fallback && (play.tryAudio("WEB_REMIX", result) || !play.probeFailed) {
-		return play.result()
+	if fallback || (!play.tryAudio("WEB_REMIX", result) && play.probeFailed) {
+		p.publicPlayer(play, locale)
+		if play.track.AudioURL == "" && len(play.deferred) > 0 {
+			play.tryCandidates(play.failedClient, play.deferred)
+		}
 	}
-	p.publicPlayer(play)
-	if play.track.AudioURL == "" && len(play.deferred) > 0 {
-		play.tryCandidates(play.failedClient, play.deferred)
+	track := &play.track
+	if p.fixedLanguage != "" || locale == defaultLanguage {
+		track.Title = cmp.Or(song.Title, track.Title)
+	} else {
+		track.Title = cmp.Or(track.Title, song.Title)
 	}
+	if len(song.Artists) > 0 {
+		track.Artists = song.Artists
+	}
+	track.Album = song.Album
+	track.DurationMS = cmp.Or(track.DurationMS, song.DurationMS)
 	return play.result()
 }
 
@@ -201,7 +270,7 @@ func (play *playback) result() (*pluginsdk.Track, error) {
 	}
 	track.PageURL, track.ShareText = track.Ref.PageURL, track.Ref.ShareText
 	track.TagFormat = pluginsdk.TagFormatID3
-	track.TagPayload = pluginsdk.Tags{Title: track.Title, Artists: track.Artists}
+	track.TagPayload = pluginsdk.Tags{Title: track.Title, Artists: track.Artists, Album: track.Album}
 	if track.AudioURL != "" {
 		return track, nil
 	}

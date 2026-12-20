@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
@@ -42,5 +44,59 @@ func TestManifestAndMatch(t *testing.T) {
 		if out.Ref != nil {
 			t.Errorf("unexpected match %q", text)
 		}
+	}
+}
+
+func TestAutomaticYouTubeLinks(t *testing.T) {
+	h := plugintest.New(t)
+	h.Config = map[string]string{"cookie": "SID=test"}
+	p := new(provider)
+	if err := p.initPlugin(&pluginsdk.Context{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	const id = "dQw4w9WgXcQ"
+	const music = "https://music.youtube.com/watch?v=" + id
+	const video = "https://youtu.be/1AEValEpikg"
+	for _, tc := range []struct {
+		text, responseID, category, want string
+	}{
+		{music, "", "", id},
+		{video + " " + music, "", "", id},
+		{video, "1AEValEpikg", "Comedy", ""},
+		{"https://www.youtube.com/watch?v=BK1s5oPJ7B8", "BK1s5oPJ7B8", "People & Blogs", ""},
+		{"https://youtube.com/shorts/1AEValEpikg", "1AEValEpikg", "", ""},
+		{video, id, "Music", ""},
+		{"https://www.youtube.com/watch?v=" + id, id, "Music", id},
+		{"https://youtu.be/" + id, id, "Music", id},
+	} {
+		calls := 0
+		h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if req.URL.Host != "www.youtube.com" || req.URL.Path != "/youtubei/v1/player" || req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Origin") != "" {
+				t.Fatal("expected anonymous public player")
+			}
+			var body struct {
+				VideoID string
+				Context struct{ Client struct{ HL string } }
+			}
+			if json.NewDecoder(req.Body).Decode(&body) != nil || body.Context.Client.HL != "en" || body.VideoID == "" {
+				t.Fatal("invalid category request")
+			}
+			return reply(`{"videoDetails":{"videoId":"` + tc.responseID + `"},"microformat":{"playerMicroformatRenderer":{"category":"` + tc.category + `"}}}`)
+		})
+		ref, err := p.MatchAutomatic(nil, tc.text)
+		if err != nil || (ref != nil) != (tc.want != "") || ref != nil && ref.ID != tc.want {
+			t.Errorf("automatic match for %s = %v, %v", tc.text, ref, err)
+		}
+		if calls > 1 || (calls == 0) != (tc.responseID == "") {
+			t.Fatalf("unexpected category requests: %d", calls)
+		}
+	}
+	h.Transport = nil
+	if ref, err := p.Match(nil, video); err != nil || ref == nil || ref.ID != "1AEValEpikg" {
+		t.Fatal("manual YouTube match failed")
+	}
+	if ref, err := p.MatchAutomatic(nil, video); ref != nil || err == nil {
+		t.Fatal("automatic match without category")
 	}
 }

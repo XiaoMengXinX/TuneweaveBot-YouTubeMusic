@@ -184,6 +184,62 @@ func TestPlayerLoginRequired(t *testing.T) {
 	}
 }
 
+const localizedQueue = `{"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[
+    {"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[
+        {"playlistPanelVideoRenderer":{"videoId":"lmnopqrstuv","title":{"simpleText":"Wrong"}}},
+        {"playlistPanelVideoRenderer":{"videoId":"abcdefghijk","title":{"simpleText":"原名 - Song"},"lengthText":{"simpleText":"2:04"},"longBylineText":{"simpleText":"歌手 • 专辑 • 2024年"}}}
+    ]}}}}}}
+]}}}}}`
+
+func TestResolveQueueMetadata(t *testing.T) {
+	for _, tc := range []struct{ name, queue, title, artist, album string }{
+		{"localized", localizedQueue, "原名 - Song", "歌手", "专辑"},
+		{"missing artist", strings.Replace(localizedQueue, "歌手 • 专辑 • 2024年", "", 1), "原名 - Song", "Artist", ""},
+		{"other video", strings.Replace(localizedQueue, songID, "xxxxxxxxxxx", 1), "Song", "Artist", ""},
+		{"invalid response", "invalid", "Song", "Artist", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := fakeAPI(t, func(endpoint string, payload map[string]any) string {
+				if endpoint == "player" {
+					return playable
+				}
+				if endpoint != "next" || payload["videoId"] != songID {
+					t.Fatal("unexpected queue request")
+				}
+				return tc.queue
+			})
+			var out resolved
+			call(t, h, "provider.resolve", input, &out)
+			track := out.Track
+			if out.NoAudio != nil || track == nil || track.AudioURL == "" || track.Title != tc.title || !slices.Equal(track.Artists, []string{tc.artist}) || track.Album != tc.album ||
+				track.DurationMS != 123000 || track.CoverURL != "https://i.ytimg.com/large" {
+				t.Fatal("unexpected resolved metadata")
+			}
+			tags := track.TagPayload.(map[string]any)
+			if tags["title"] != tc.title || tags["album"] != tc.album || tags["artists"].([]any)[0] != tc.artist {
+				t.Fatal("inconsistent tags")
+			}
+		})
+	}
+}
+
+func TestResolveStopsOnQueueRestriction(t *testing.T) {
+	for status, code := range map[int]string{http.StatusTooManyRequests: pluginsdk.CodeRateLimited, http.StatusUnauthorized: pluginsdk.CodeAuthRequired} {
+		h := plugintest.New(t)
+		call(t, h, "init", nil, nil)
+		h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path != "/youtubei/v1/next" {
+				t.Fatal("requested player after queue restriction")
+			}
+			return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+		})
+		err := h.Call("provider.resolve", input, nil, nil)
+		if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != code {
+			t.Errorf("HTTP %d: expected %s, got %v", status, code, err)
+		}
+	}
+}
+
 func TestQueueMetadata(t *testing.T) {
 	h := fakeAPI(t, func(endpoint string, payload map[string]any) string {
 		if endpoint != "next" || payload["videoId"] != songID {
@@ -248,6 +304,43 @@ func TestMusicLanguage(t *testing.T) {
 		call(t, h, "init", nil, nil)
 		want = tc.expected
 		call(t, h, "provider.resolve", input, nil)
+	}
+}
+
+func TestAutomaticPlayerLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		title, artist, locale, player, want string
+	}{
+		{"理想的パラドクスとは - Ideal Paradox", "TOGENASHI TOGEARI", "ja", "理想的パラドクスとは", "理想的パラドクスとは"},
+		{"봄날 - Spring Day", "BTS", "ko", "봄날", "봄날"},
+		{"春날の歌", "A", "ja", "春の歌", "春の歌"},
+		{"晴天", "周杰倫", "zh-CN", "Sunny Day", "晴天"},
+		{"素直未満 - sunaomiman", "FUMINO", "zh-CN", "sunaomiman", "素直未満 - sunaomiman"},
+		{"残響散歌", "エメ", "ja", "残響散歌", "残響散歌"},
+		{"夜信", "아이유", "ko", "밤편지", "밤편지"},
+		{"Viva La Vida", "Coldplay", "en", "Viva La Vida", "Viva La Vida"},
+		{"Группа крови", "Кино", "zh-CN", "Blood Type", "Группа крови"},
+		{"メルト (Remix)", "A", "ja", "", "メルト (Remix)"},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			var calls []string
+			h := fakeAPI(t, func(endpoint string, payload map[string]any) string {
+				client := payload["context"].(map[string]any)["client"].(map[string]any)
+				calls = append(calls, endpoint+":"+client["hl"].(string))
+				if endpoint == "next" {
+					return strings.NewReplacer("原名 - Song", tc.title, "歌手", tc.artist).Replace(localizedQueue)
+				}
+				return strings.Replace(playable, "Song", tc.player, 1)
+			})
+			var out resolved
+			call(t, h, "provider.resolve", input, &out)
+			if !slices.Equal(calls, []string{"next:zh-CN", "player:" + tc.locale}) {
+				t.Fatalf("requests %v", calls)
+			}
+			if out.NoAudio != nil || out.Track == nil || out.Track.Title != tc.want || out.Track.TagPayload.(map[string]any)["title"] != tc.want {
+				t.Fatalf("expected title and tags %q", tc.want)
+			}
+		})
 	}
 }
 

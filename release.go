@@ -9,6 +9,11 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
+func (p *provider) webPlayer(id string, result any) error {
+	_, err := p.sendRequest(watchOrigin, "player", map[string]any{"videoId": id}, map[string]any{"clientName": "WEB", "clientVersion": "2.20261213.00.00", "hl": "en"}, nil, result)
+	return err
+}
+
 // 发行方的自动生成说明包含搜索页可能省略的版本、合作艺人和发行日期。
 func (p *provider) Release(_ *pluginsdk.Context, ref pluginsdk.Ref, _ string) (*pluginsdk.Track, error) {
 	if err := validateRef(ref); err != nil {
@@ -25,8 +30,7 @@ func (p *provider) Release(_ *pluginsdk.Context, ref pluginsdk.Ref, _ string) (*
 			}
 		}
 	}
-	_, err := p.sendRequest(watchOrigin, "player", map[string]any{"videoId": ref.ID}, map[string]any{"clientName": "WEB", "clientVersion": "2.20261213.00.00", "hl": "en"}, nil, &result)
-	if err != nil {
+	if err := p.webPlayer(ref.ID, &result); err != nil {
 		return nil, err
 	}
 	d := result.VideoDetails
