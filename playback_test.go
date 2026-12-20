@@ -65,10 +65,10 @@ func TestPublicPlayback(t *testing.T) {
 			})
 			var out resolved
 			call(t, h, "provider.resolve", input, &out)
-			if usedPage != (tc.page != "") || out.Track == nil || out.Track.ID != songID || out.Track.Title != "Song" {
+			if (tc.name == "page" && !usedPage) || out.Track == nil || out.Track.ID != songID || out.Track.Title != "Song" {
 				t.Fatalf("invalid metadata or page request: %+v", out)
 			}
-			if tc.name == "page" && !slices.Equal(publicClients, []string{"VISIONOS", "ANDROID", "IOS"}) {
+			if tc.name == "page" && !slices.Equal(publicClients, []string{"TVHTML5", "VISIONOS", "ANDROID", "IOS"}) {
 				t.Fatalf("public clients = %v", publicClients)
 			}
 			if tc.reason == "" {
@@ -109,6 +109,9 @@ func TestPublicPlaybackSkipsOKWithoutAudio(t *testing.T) {
 		if req.URL.Host == "music.youtube.com" {
 			return reply(reload)
 		}
+		if req.Method == http.MethodGet {
+			return reply("")
+		}
 		var payload map[string]any
 		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
@@ -122,8 +125,44 @@ func TestPublicPlaybackSkipsOKWithoutAudio(t *testing.T) {
 	})
 	var out resolved
 	call(t, h, "provider.resolve", input, &out)
-	if !slices.Equal(clients, []string{"VISIONOS", "ANDROID"}) || out.NoAudio != nil || out.Track.AudioURL == "" {
+	if !slices.Equal(clients, []string{"TVHTML5", "VISIONOS"}) || out.NoAudio != nil || out.Track.AudioURL == "" {
 		t.Fatalf("public client fallback = %v, result = %+v", clients, out)
+	}
+}
+
+func TestPublicPlayerUsesWebpageContext(t *testing.T) {
+	h := plugintest.New(t)
+	call(t, h, "init", nil, nil)
+	page := `{"INNERTUBE_API_KEY":"public-key","VISITOR_DATA":"visitor-data"}`
+	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "music.youtube.com" {
+			return reply(reload)
+		}
+		if req.URL.Host != "www.youtube.com" || req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Origin") != "" {
+			t.Fatal("public request carried credentials")
+		}
+		if req.Method == http.MethodGet {
+			return reply(page)
+		}
+		if req.URL.Query().Get("key") != "public-key" || req.Header.Get("X-Goog-Visitor-Id") != "visitor-data" || req.Header.Get("X-YouTube-Client-Name") != "7" {
+			t.Fatalf("missing public context: query=%v headers=%v", req.URL.Query(), req.Header)
+		}
+		if req.Header.Get("User-Agent") == "" || req.Header.Get("X-YouTube-Client-Version") == "" || req.Header.Get("Origin") != "https://www.youtube.com" {
+			t.Fatal("missing public client headers")
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["contentCheckOk"] != true || payload["racyCheckOk"] != true || payload["playbackContext"] == nil {
+			t.Fatal("missing playback context")
+		}
+		return reply(playable)
+	})
+	var out resolved
+	call(t, h, "provider.resolve", input, &out)
+	if out.NoAudio != nil || out.Track == nil || out.Track.AudioURL == "" {
+		t.Fatalf("public context request did not resolve: %+v", out)
 	}
 }
 
@@ -141,6 +180,9 @@ func TestPlaybackRestrictions(t *testing.T) {
 		h.Transport = transport(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == "music.youtube.com" {
 				return reply(reload)
+			}
+			if req.Method == http.MethodGet {
+				return reply("")
 			}
 			if req.Method != "POST" {
 				t.Fatal("unexpected retry")

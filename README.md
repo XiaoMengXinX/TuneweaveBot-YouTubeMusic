@@ -55,7 +55,7 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 插件通过YouTube Music的InnerTube接口查询歌曲。元数据优先来自 `next` 的同曲队列项，缺失时再查询 `player`。歌词复用队列解析逻辑。
 
-播放时先查询音乐站的 `player`。如果它返回 `UNPLAYABLE` 并明确要求重新加载页面，且没有播放许可要求，插件会匿名依次尝试`VISIONOS`、`ANDROID`和`IOS`公开播放器客户端，并校验返回的videoId、播放状态、音频格式和直链。公开播放器也要求重载时，插件从播放页读取初始播放器响应。公开请求不携带Cookie、Authorization或X-Origin，也禁止跟随重定向。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
+播放时先查询音乐站的 `player`。如果它返回 `UNPLAYABLE` 并明确要求重新加载页面，且没有播放许可要求，插件先读取 `www.youtube.com` 播放页中的动态InnerTube公开上下文，再匿名依次尝试yt-dlp同类的`TVHTML5` Samsung、`VISIONOS`、`ANDROID`和`IOS`播放器客户端，并校验返回的videoId、播放状态、音频格式和直链。公开播放器也要求重载时，插件复用播放页初始播放器响应。公开请求不携带Cookie、Authorization或X-Origin，也禁止跟随重定向。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
 
 登录后音乐站的播放器可能返回状态 `OK`，但音频格式只提供 `signatureCipher`。插件从 `https://www.youtube.com/iframe_api` 读取当前播放器版本，下载对应的 `base.js`，在纯 Go 的 `goja` 运行时中执行裁剪出的签名和 `n` 参数求解代码。裁剪只保留播放器初始化、URL 包装和相关辅助函数，结果按播放器版本缓存在插件KV；版本变化、缓存缺失或无法执行时重新生成。读取播放器脚本的请求不携带Cookie、Authorization或X-Origin。
 
