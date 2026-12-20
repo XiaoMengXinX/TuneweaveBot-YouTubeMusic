@@ -21,6 +21,7 @@ https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/downlo
 | `/search ytm 关键词` | 查看搜索结果 |
 | `/lyric ytm lYBUbBu4W08` | 获取纯文本歌词 |
 | `/login ytm`、`/login ytm token` | 提交Cookie |
+| `/logout ytm` | 清除Bot上所有用户共享的YouTube Music登录会话 |
 
 匹配器识别YouTube Music和YouTube的watch、shorts、embed、v链接、youtu.be短链、11位videoId及带有`ytm:`等前缀的单曲引用。watch链接带有list参数时仍按单曲处理。直接发送YouTube单曲链接即可点歌。使用裸ID时，发送 `/ytmusic <videoId>` 或 `/music ytm <videoId>`。宿主会跳过普通聊天消息中的裸ID。
 
@@ -33,17 +34,30 @@ https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic/releases/latest/downlo
 ```toml
 [plugins.youtubemusic]
 enabled = true
-cookie = ""
 timeout = 20
 ```
 
-Cookie为空且没有已保存的凭据时，插件使用访客模式。支持插件提醒默认值的宿主保留登录检查，默认关闭登录提醒。可在插件段显式配置`auth_notify = true`开启提醒。`timeout`是单次API请求的超时秒数，代理由宿主管理。
+未登录时，插件以访客身份搜索和播放公开歌曲。使用TuneweaveBot `v1.0.0-beta.14`及以上版本时，默认开启登录检查、关闭登录提醒。可在插件段设置`auth_notify = true`开启提醒。`timeout`是单次API请求的超时秒数，代理由宿主管理。
 
-管理员在私聊发送 `/login ytm`，或在面板选择YouTube Music登录。提交单行Cookie值（可带 `Cookie:` 前缀），也可以粘贴Netscape格式的cookies.txt文本。插件统一只保留YouTube登录/会话字段，按域名、路径和有效期筛选Netscape条目。需要保存作用域或有效期时，凭据沿用Netscape格式。跟踪、偏好和访客标识字段不会进入请求。手动提交的新Cookie会广播到现有实例并写入KV。
+### 提取并提交Cookie
+
+导出方法见[yt-dlp官方Wiki的YouTube Cookie导出教程](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies)。只需使用浏览器，无需安装yt-dlp。
+
+1. 用浏览器的隐私窗口登录YouTube，确保只打开一个隐私标签页。
+2. 在同一标签页打开[YouTube的robots.txt](https://www.youtube.com/robots.txt)。用[yt-dlp FAQ推荐的浏览器扩展](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp)仅导出`youtube.com`的Cookie，保存为Netscape格式的`cookies.txt`。导出后关闭隐私窗口，避免浏览器继续轮换该会话的Cookie。
+3. 管理员在管理面板选择YouTube Music登录，粘贴文件中的YouTube条目，保留换行和制表符。也可以私聊Bot发送 `/login ytm token`，再用同样的文本**回复Bot的登录提示消息**。
+
+插件接受适用于`music.youtube.com`的条目，包括允许子域的`.youtube.com`条目。仅限`www.youtube.com`的条目会被跳过。也可以直接从已登录的`music.youtube.com`请求中复制单行Cookie，允许带 `Cookie:` 前缀。Cookie可用于登录账号，请妥善保管导出文件。
+
+### 凭据保存与续期
+
+插件只保留登录和会话字段，按域名、路径和有效期筛选Netscape条目。需要保存作用域或有效期时，凭据沿用Netscape格式。插件根据服务端的登录标志验证新Cookie，验证成功后才替换共享凭据。
+
+从TuneweaveBot `v1.0.0-beta.15`起，登录和续期只更新SQLite中的插件KV。宿主仅在数据库中缺少凭据键时导入旧配置的`cookie`。确认登录有效后可删除配置中的旧值。管理员私聊发送 `/logout ytm` 后，数据库保留空值，重启时仍使用访客模式。
 
 插件仅向 `https://music.youtube.com` 发送Cookie，禁止跟随重定向。插件使用当前时间、音乐站Origin和可用的SAPISID、第一方或第三方会话Cookie生成认证头。没有SAPISID时，可使用第三方会话Cookie补充。
 
-插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。提交验证失败时保留原凭据。已确认失效的Cookie仅用于复查，其他请求改用访客身份。普通HTTP 403不改变登录状态。常驻实例、临时实例及重启后的实例优先读取插件KV，其次使用宿主传入的凭据和配置。服务端删除最后一个会话字段时，KV保留空值。更换账号请重新登录。
+常驻实例、临时实例及重启后的实例优先读取插件KV。服务端删除最后一个会话字段时，KV保留空值。已确认失效的Cookie仅用于复查，其他请求改用访客身份。普通HTTP 403不改变登录状态。
 
 登录检查通过后，若根路径含`LOGIN_INFO`，插件会用适用于根路径的Cookie访问音乐站首页，接收Google下发的会话更新。首页请求失败时保留API验证结果。音乐站API和首页响应中的`Set-Cookie`按域名、路径、有效期和删除属性合并。插件使用发起请求时的KV快照执行CAS，更新只写入KV。支持`kv.cas_many`的宿主同时校验凭据和过期标记，丢弃并发请求中已过时的检查结果。Google决定何时轮换或撤销会话，已撤销的会话需要重新登录。请保护宿主配置和数据库。
 
