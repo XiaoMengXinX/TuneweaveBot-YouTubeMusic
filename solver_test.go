@@ -252,6 +252,9 @@ func TestCipherFormatsAndFallbacks(t *testing.T) {
 
 	t.Run("invalid audio url host", func(t *testing.T) {
 		for _, raw := range []string{
+			"https://rr1.googlevideo.com",
+			"https://rr1.googlevideo.com/",
+			"https://user@rr1.googlevideo.com/videoplayback",
 			"https://rr1.googlevideo.com:8443/videoplayback",
 			"https://.googlevideo.com/videoplayback",
 			"https://rr1.googlevideo.com:/videoplayback",

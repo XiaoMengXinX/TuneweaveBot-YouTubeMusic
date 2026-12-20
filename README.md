@@ -37,13 +37,15 @@ cookie = ""
 timeout = 20
 ```
 
-Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout`是单次API请求的超时秒数，代理由宿主管理。
+Cookie为空且没有已保存的凭据时，插件使用访客模式。支持插件提醒默认值的宿主保留登录检查，默认关闭登录提醒。可在插件段显式配置`auth_notify = true`开启提醒。`timeout`是单次API请求的超时秒数，代理由宿主管理。
 
-管理员在私聊发送 `/login ytm`，或在面板选择YouTube Music登录。提交单行Cookie值（可带 `Cookie:` 前缀），也可以粘贴Netscape格式的cookies.txt文本。插件统一只保留YouTube登录/会话字段，并按域名、路径和导入时的有效期筛选Netscape条目，将结果合并为单行。跟踪、偏好和访客标识字段不会进入请求。手动提交的新Cookie会广播到现有实例并写入KV。
+管理员在私聊发送 `/login ytm`，或在面板选择YouTube Music登录。提交单行Cookie值（可带 `Cookie:` 前缀），也可以粘贴Netscape格式的cookies.txt文本。插件统一只保留YouTube登录/会话字段，按域名、路径和有效期筛选Netscape条目。需要保存作用域或有效期时，凭据沿用Netscape格式。跟踪、偏好和访客标识字段不会进入请求。手动提交的新Cookie会广播到现有实例并写入KV。
 
-插件仅向 `https://music.youtube.com` 的API发送Cookie，禁止跟随重定向。插件使用当前时间、音乐站Origin和可用的SAPISID、第一方或第三方会话Cookie生成认证头。没有SAPISID时，可使用第三方会话Cookie补充。
+插件仅向 `https://music.youtube.com` 发送Cookie，禁止跟随重定向。插件使用当前时间、音乐站Origin和可用的SAPISID、第一方或第三方会话Cookie生成认证头。没有SAPISID时，可使用第三方会话Cookie补充。
 
-插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。提交验证失败时保留原凭据。已确认失效的Cookie仅用于复查，其他请求改用访客身份。普通HTTP 403不改变登录状态。新实例优先读取宿主传入的`credential`，宿主重启时优先恢复KV中的最新Cookie，再使用配置中的Cookie。插件会合并`music.youtube.com`响应中的认证Cookie轮换，按`Set-Cookie`的domain、path、过期和删除属性处理，并用KV CAS避免旧实例覆盖新值。续期成功会清除过期标记。请保护宿主配置和数据库。
+插件根据服务端的登录标志验证候选Cookie。验证成功后，宿主通过`Apply`广播凭据并将它写入插件KV，再根据`Persist`更新配置中的`cookie`。提交验证失败时保留原凭据。已确认失效的Cookie仅用于复查，其他请求改用访客身份。普通HTTP 403不改变登录状态。常驻实例、临时实例及重启后的实例优先读取插件KV，其次使用宿主传入的凭据和配置。服务端删除最后一个会话字段时，KV保留空值。更换账号请重新登录。
+
+登录检查通过后，若根路径含`LOGIN_INFO`，插件会用适用于根路径的Cookie访问音乐站首页，接收Google下发的会话更新。首页请求失败时保留API验证结果。音乐站API和首页响应中的`Set-Cookie`按域名、路径、有效期和删除属性合并。插件使用发起请求时的KV快照执行CAS，更新只写入KV。支持`kv.cas_many`的宿主同时校验凭据和过期标记，丢弃并发请求中已过时的检查结果。Google决定何时轮换或撤销会话，已撤销的会话需要重新登录。请保护宿主配置和数据库。
 
 ## 备用音源
 
@@ -55,11 +57,11 @@ Cookie为空且没有已保存的凭据时，插件使用访客模式。`timeout
 
 插件通过YouTube Music的InnerTube接口查询歌曲。元数据优先来自 `next` 的同曲队列项，缺失时再查询 `player`。歌词复用队列解析逻辑。
 
-播放时先查询音乐站的 `player`。如果它返回 `UNPLAYABLE` 并明确要求重新加载页面，且没有播放许可要求，插件先读取 `www.youtube.com` 播放页中的动态InnerTube公开上下文，再匿名依次尝试yt-dlp同类的`TVHTML5` Samsung、`VISIONOS`、`ANDROID`和`IOS`播放器客户端，并校验返回的videoId、播放状态、音频格式和直链。公开播放器也要求重载时，插件复用播放页初始播放器响应。公开请求不携带Cookie、Authorization或X-Origin，也禁止跟随重定向。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
+播放时先查询音乐站的`player`。音乐站要求重载且没有播放许可限制，或已允许播放但所有候选的媒体探测失败时，插件从`www.youtube.com`播放页读取公开上下文，依次尝试Samsung TV、VISIONOS、ANDROID、IOS、旧版TV和WEB，最后检查播放页初始响应。每个客户端都要通过videoId、播放状态、格式及地址检查。公开请求不携带Cookie、Authorization或X-Origin，也禁止跟随重定向。上述请求和解析都在Go WASM中实现，宿主负责HTTP传输。接口可能随网页更新而变化。仅在平台允许且已取得相应下载授权时使用下载功能，参见[YouTube API Services开发者政策](https://developers.google.com/youtube/terms/developer-policies)。
 
 登录后音乐站的播放器可能返回状态 `OK`，但音频格式只提供 `signatureCipher`。插件从 `https://www.youtube.com/iframe_api` 读取当前播放器版本，下载对应的 `base.js`，在纯 Go 的 `goja` 运行时中执行裁剪出的签名和 `n` 参数求解代码。裁剪只保留播放器初始化、URL 包装和相关辅助函数，结果按播放器版本缓存在插件KV；版本变化、缓存缺失或无法执行时重新生成。读取播放器脚本的请求不携带Cookie、Authorization或X-Origin。
 
-`Resolve`解析 `signatureCipher`（以及旧格式的 `cipher`）中的地址、`s` 和 `sp`，求解签名并更新对应查询参数；地址包含 `n` 时也使用同一求解器转换。最终只接收未加密的 HTTPS `*.googlevideo.com` 音频直链，按播放器声明的格式优先选择 M4A，同类按bitrate选择，可用的WebM和MP3作为备选。插件将最终URL填入`Track.AudioURL`，由宿主下载。M4A和MP3写入标签，WebM保留原文件。宿主下载器根据HEAD响应判断是否使用HTTP Range。当前SDK没有指定单段长度的配置。
+`Resolve`解析 `signatureCipher`（以及旧格式的 `cipher`）中的地址、`s` 和 `sp`，求解签名并更新对应查询参数；地址包含 `n` 时也使用同一求解器转换。最终只接收未加密的 HTTPS `*.googlevideo.com` 音频直链，优先选择原始音轨和默认音轨，同类优先M4A，再按bitrate选择，可用的WebM和MP3作为备选。支持`media.probe`的宿主以下载器的网络策略向媒体服务器请求前64字节。探测禁止重定向，插件核对文件头和声明格式，失败时继续尝试其他候选。旧版ABI v2宿主跳过探测。插件将最终URL填入`Track.AudioURL`，由宿主下载。M4A和MP3写入标签，WebM保留原文件。宿主下载器根据HEAD响应判断是否使用HTTP Range。服务器拒绝HEAD时，支持Range探测的宿主会再请求首字节。
 
 登录状态不能证明某首歌可下载。插件区分登录验证、年龄验证、地区限制、播放许可、DRM或加密保护、音频格式不支持以及播放器脚本解析失败。遇到这些情况时，有歌曲信息则保留并返回`NoAudio`及原因；播放器脚本请求限流返回`rate_limited`。若平台要求登录且未返回元数据，插件返回`auth_required`。
 

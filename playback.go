@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,35 +16,54 @@ import (
 )
 
 func (r *playerResponse) reloadRequested() bool {
-	return r.PlayabilityStatus.Status == "UNPLAYABLE" && r.PlayabilityStatus.Reason == "The page needs to be reloaded."
+	return r.PlayabilityStatus.Status == "UNPLAYABLE" &&
+		r.PlayabilityStatus.Reason == "The page needs to be reloaded." && len(r.StreamingData.LicenseInfos) == 0
 }
 
 const watchOrigin = "https://www.youtube.com"
 
-var publicPlayerClients = []map[string]any{
-	{
-		"clientName": "TVHTML5", "clientVersion": "5.20260707", "deviceMake": "Samsung", "deviceModel": "UKS9800",
-		"userAgent": "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
-		"osName":    "Tizen", "osVersion": "2.4.0", "hl": "en",
-	},
-	{
-		"clientName": "VISIONOS", "clientVersion": "1.02", "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
-		"userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-		"osName":    "visionOS", "osVersion": "26.5.23O471", "hl": "en",
-	},
-	{
-		"clientName": "ANDROID", "clientVersion": "21.26.364", "androidSdkVersion": 30,
-		"userAgent": "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
-		"osName":    "Android", "osVersion": "11", "hl": "en",
-	},
-	{
-		"clientName": "IOS", "clientVersion": "21.26.4", "deviceMake": "Apple", "deviceModel": "iPhone16,2",
-		"userAgent": "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-		"osName":    "iPhone", "osVersion": "18.3.2.22D82", "hl": "en",
-	},
+type publicClient struct {
+	Number            string `json:"-"`
+	Name              string `json:"clientName"`
+	Version           string `json:"clientVersion"`
+	UserAgent         string `json:"userAgent,omitempty"`
+	DeviceMake        string `json:"deviceMake,omitempty"`
+	DeviceModel       string `json:"deviceModel,omitempty"`
+	OSName            string `json:"osName,omitempty"`
+	OSVersion         string `json:"osVersion,omitempty"`
+	AndroidSDKVersion int    `json:"androidSdkVersion,omitempty"`
+	Language          string `json:"hl"`
 }
 
-var publicPageConfig = regexp.MustCompile(`"(?:INNERTUBE_API_KEY|VISITOR_DATA)"\s*:\s*"((?:\\.|[^"\\])*)"`)
+var publicPlayerClients = []publicClient{
+	{
+		Number: "7", Name: "TVHTML5", Version: "5.20260707", DeviceMake: "Samsung", DeviceModel: "UKS9800",
+		UserAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
+		OSName:    "Tizen", OSVersion: "2.4.0", Language: "en",
+	},
+	{
+		Number: "101", Name: "VISIONOS", Version: "1.02", DeviceMake: "Apple", DeviceModel: "RealityDevice17,1",
+		UserAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+		OSName:    "visionOS", OSVersion: "26.5.23O471", Language: "en",
+	},
+	{
+		Number: "3", Name: "ANDROID", Version: "21.26.364", AndroidSDKVersion: 30,
+		UserAgent: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+		OSName:    "Android", OSVersion: "11", Language: "en",
+	},
+	{
+		Number: "5", Name: "IOS", Version: "21.26.4", DeviceMake: "Apple", DeviceModel: "iPhone16,2",
+		UserAgent: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+		OSName:    "iPhone", OSVersion: "18.3.2.22D82", Language: "en",
+	},
+	{
+		Number: "7", Name: "TVHTML5", Version: "5.20260707", Language: "en",
+		UserAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+	},
+	{Number: "1", Name: "WEB", Version: "2.20260708.00.00", Language: "en"},
+}
+
+var publicPageConfig = regexp.MustCompile(`"(INNERTUBE_API_KEY|VISITOR_DATA)"\s*:\s*"((?:\\.|[^"\\])*)"`)
 
 type publicPageInfo struct {
 	apiKey      string
@@ -54,33 +74,39 @@ type publicPageInfo struct {
 func parsePublicPage(body []byte) publicPageInfo {
 	var info publicPageInfo
 	for _, match := range publicPageConfig.FindAllSubmatch(body, -1) {
-		value, err := strconv.Unquote(`"` + string(match[1]) + `"`)
+		value, err := strconv.Unquote(`"` + string(match[2]) + `"`)
 		if err != nil {
 			continue
 		}
-		if bytes.Contains(match[0], []byte("INNERTUBE_API_KEY")) && info.apiKey == "" {
-			info.apiKey = value
-		}
-		if bytes.Contains(match[0], []byte("VISITOR_DATA")) && info.visitorData == "" {
-			info.visitorData = value
+		switch string(match[1]) {
+		case "INNERTUBE_API_KEY":
+			info.apiKey = cmp.Or(info.apiKey, value)
+		case "VISITOR_DATA":
+			info.visitorData = cmp.Or(info.visitorData, value)
 		}
 	}
 	info.player = initialPlayer(bytes.NewReader(body))
 	return info
 }
 
-func publicClientNumber(name string) string {
-	switch name {
-	case "TVHTML5":
-		return "7"
-	case "VISIONOS":
-		return "101"
-	case "ANDROID":
-		return "3"
-	case "IOS":
-		return "5"
+func (p *provider) publicRequest(req *http.Request) (io.ReadCloser, error) {
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube公开播放器请求失败")
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp.Body, nil
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		return nil, pluginsdk.Fail(pluginsdk.CodeRateLimited, "YouTube公开播放器限流")
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube公开播放器拒绝访问")
+	case http.StatusNotFound:
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "YouTube公开播放器未找到该歌曲")
 	default:
-		return ""
+		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube公开播放器请求失败")
 	}
 }
 
@@ -90,36 +116,25 @@ func (p *provider) publicPage(id string) (publicPageInfo, error) {
 		return publicPageInfo{}, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0")
-	resp, err := p.client.Do(req)
+	resp, err := p.publicRequest(req)
 	if err != nil {
 		return publicPageInfo{}, err
 	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusTooManyRequests:
-		return publicPageInfo{}, pluginsdk.Fail(pluginsdk.CodeRateLimited, "YouTube播放页限流")
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return publicPageInfo{}, pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube播放页拒绝访问")
-	case http.StatusOK:
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return publicPageInfo{}, err
-		}
-		return parsePublicPage(body), nil
-	default:
-		return publicPageInfo{}, pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube播放页请求失败")
+	defer resp.Close()
+	body, err := io.ReadAll(resp)
+	if err != nil {
+		return publicPageInfo{}, pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube播放页读取失败")
 	}
+	return parsePublicPage(body), nil
 }
 
-func (p *provider) publicPlayerRequest(id string, client map[string]any, page publicPageInfo, result any) error {
+func (p *provider) publicPlayerRequest(id string, client publicClient, page publicPageInfo, result *playerResponse) error {
 	payload := map[string]any{
 		"videoId": id,
 		"playbackContext": map[string]any{
 			"contentPlaybackContext": map[string]any{"html5Preference": "HTML5_PREF_WANTS"},
 		},
-		"contentCheckOk": true,
-		"racyCheckOk":    true,
-		"context":        map[string]any{"client": client},
+		"context": map[string]any{"client": client},
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -135,123 +150,68 @@ func (p *provider) publicPlayerRequest(id string, client map[string]any, page pu
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", watchOrigin)
-	if name, ok := client["clientName"].(string); ok {
-		if number := publicClientNumber(name); number != "" {
-			req.Header.Set("X-YouTube-Client-Name", number)
-		}
-	}
-	if version, ok := client["clientVersion"].(string); ok {
-		req.Header.Set("X-YouTube-Client-Version", version)
-	}
-	if userAgent, ok := client["userAgent"].(string); ok && userAgent != "" {
-		req.Header.Set("User-Agent", userAgent)
-	}
+	req.Header.Set("X-YouTube-Client-Name", client.Number)
+	req.Header.Set("X-YouTube-Client-Version", client.Version)
+	req.Header.Set("User-Agent", cmp.Or(client.UserAgent, "Mozilla/5.0"))
 	if page.visitorData != "" {
 		req.Header.Set("X-Goog-Visitor-Id", page.visitorData)
 	}
-	resp, err := p.client.Do(req)
+	resp, err := p.publicRequest(req)
 	if err != nil {
-		return errors.New("YouTube公开播放器请求失败")
+		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		code := pluginsdk.CodeInternal
-		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			code = pluginsdk.CodeAuthRequired
-		case http.StatusTooManyRequests:
-			code = pluginsdk.CodeRateLimited
-		case http.StatusNotFound:
-			code = pluginsdk.CodeNotFound
-		}
-		return pluginsdk.Fail(code, "YouTube公开播放器请求失败")
-	}
-	if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
-		return errors.New("YouTube公开播放器响应格式异常")
+	defer resp.Close()
+	if err := json.NewDecoder(resp).Decode(result); err != nil || result.PlayabilityStatus.Status == "" {
+		return pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube公开播放器响应格式异常")
 	}
 	return nil
 }
 
-// 公开播放器只接收videoId，独立于音乐站的登录会话。
-func (p *provider) publicPlayer(id string) (*playerResponse, error) {
+func (play *playback) publicFailure(err error) {
+	if e, ok := errors.AsType[*pluginsdk.Error](err); ok {
+		switch e.Code {
+		case pluginsdk.CodeRateLimited:
+			play.pluginErr = e
+			return
+		case pluginsdk.CodeAuthRequired:
+			play.restriction = cmp.Or(play.restriction, "YouTube公开播放器拒绝访问")
+			return
+		}
+	}
+	play.requestErr = cmp.Or(play.requestErr, err)
+}
+
+func (p *provider) publicPlayer(play *playback) {
+	id := play.track.ID
 	page, pageErr := p.publicPage(id)
-	var blocked *playerResponse
-	reload := false
-	rateLimited := false
-	authDenied := false
-	var requestErr error
 	for _, client := range publicPlayerClients {
 		var alt playerResponse
-		err := p.publicPlayerRequest(id, client, page, &alt)
-		if err != nil {
-			if e, ok := errors.AsType[*pluginsdk.Error](err); ok {
-				switch e.Code {
-				case pluginsdk.CodeRateLimited:
-					rateLimited = true
-				case pluginsdk.CodeAuthRequired:
-					authDenied = true
-				}
-				continue
-			}
-			if requestErr == nil {
-				requestErr = err
-			}
+		if err := p.publicPlayerRequest(id, client, page, &alt); err != nil {
+			play.publicFailure(err)
 			continue
 		}
-		if alt.VideoDetails.VideoID != "" && alt.VideoDetails.VideoID != id {
-			continue
+		if play.tryPublic(&alt) {
+			return
 		}
-		if alt.PlayabilityStatus.Status == "OK" && alt.VideoDetails.VideoID == id {
-			if candidates, _ := alt.audioCandidates(); len(candidates) > 0 {
-				return &alt, nil
-			}
-			continue
-		}
-		if alt.reloadRequested() {
-			reload = true
-		}
-		if blocked == nil && alt.PlayabilityStatus.Status != "" && alt.PlayabilityStatus.Status != "OK" {
-			candidate := alt
-			blocked = &candidate
-		}
-	}
-	if !reload {
-		if blocked != nil && blocked.PlayabilityStatus.Status != "OK" {
-			return blocked, nil
-		}
-		if rateLimited {
-			return nil, pluginsdk.Fail(pluginsdk.CodeRateLimited, "YouTube公开播放器限流")
-		}
-		if authDenied {
-			return nil, pluginsdk.Fail(pluginsdk.CodeAuthRequired, "YouTube公开播放器拒绝访问")
-		}
-		if requestErr != nil {
-			return nil, requestErr
-		}
-		return nil, nil
-	}
-	if page.player != nil && page.player.matches(id) {
-		return page.player, nil
 	}
 	if pageErr != nil {
-		if blocked != nil && blocked.PlayabilityStatus.Status != "OK" {
-			return blocked, nil
-		}
-		return nil, pageErr
+		play.publicFailure(pageErr)
+	} else if page.player != nil {
+		play.tryPublic(page.player)
 	}
-	if blocked != nil && blocked.PlayabilityStatus.Status != "OK" {
-		return blocked, nil
-	}
-	return nil, nil
 }
 
 // 受限响应可能只给出原因。采用音频时必须有匹配的videoId。
-func (r *playerResponse) matches(id string) bool {
-	if r.VideoDetails.VideoID != "" {
-		return r.VideoDetails.VideoID == id
+func (play *playback) tryPublic(r *playerResponse) bool {
+	if id := r.VideoDetails.VideoID; id == play.track.ID {
+		play.fillMetadata(&r.playerInfo)
+	} else if id != "" || r.PlayabilityStatus.Status == "OK" {
+		return false
 	}
-	status := r.PlayabilityStatus.Status
-	return status != "" && status != "OK"
+	if play.track.AudioURL == "" && !r.reloadRequested() {
+		play.tryAudio(r)
+	}
+	return play.track.AudioURL != "" && play.track.Title != ""
 }
 
 // 只读到播放器JSON结束，跳过页面其余脚本和推荐列表。
@@ -278,7 +238,7 @@ func initialPlayer(body io.Reader) *playerResponse {
 			}
 			if b == '=' {
 				var r playerResponse
-				if json.NewDecoder(in).Decode(&r) != nil {
+				if json.NewDecoder(in).Decode(&r) != nil || r.PlayabilityStatus.Status == "" {
 					return nil
 				}
 				return &r

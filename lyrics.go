@@ -25,6 +25,7 @@ type watchTab struct {
 }
 
 type nextResponse struct {
+	loginResponse
 	Contents struct {
 		SingleColumnMusicWatchNextResultsRenderer struct {
 			TabbedRenderer struct {
@@ -37,6 +38,7 @@ type nextResponse struct {
 }
 
 type lyricsResponse struct {
+	loginResponse
 	Contents struct {
 		SectionListRenderer struct {
 			Contents []struct {

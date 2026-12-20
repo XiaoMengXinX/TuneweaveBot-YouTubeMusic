@@ -1,8 +1,10 @@
 package main
 
 import (
-	"crypto/sha256"
 	"errors"
+	"net/http"
+	"slices"
+	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
@@ -18,78 +20,122 @@ func (p *provider) Submit(c *pluginsdk.Context, key, token string) (*pluginsdk.A
 	if key != "cookie" {
 		return nil, pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "未知的登录请求")
 	}
-	candidate := *p
-	candidate.allowRenewal = false
-	candidate.cookie = cleanCookie(token)
-	if !validCookieHeader(candidate.cookie) {
+	candidate := parseCookies(token)
+	if len(candidate) == 0 {
 		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 	}
-	status, err := candidate.checkCookie()
+	verified, active, err := p.checkCookie(candidate)
 	if err != nil {
 		return nil, err
 	}
-	if !status.Authenticated {
+	if !active || len(verified) == 0 {
 		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 	}
 	return &pluginsdk.AuthState{
-		State: pluginsdk.AuthSuccess, Credential: candidate.cookie,
+		State: pluginsdk.AuthSuccess, Credential: verified.credential(),
 		Persist: &pluginsdk.Persist{Section: providerName, Key: "cookie"},
 	}, nil
 }
 
 func (p *provider) Apply(c *pluginsdk.Context, credential string) error {
-	credential = cleanCookie(credential)
-	if !validCookieHeader(credential) {
+	cookies := parseCookies(credential)
+	if len(cookies) == 0 {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "YouTube Music Cookie格式错误")
 	}
-	if err := c.KVSet("cookie", []byte(credential)); err != nil {
+	if err := c.KVSet("cookie", []byte(cookies.credential())); err != nil {
 		return errors.New("YouTube Music凭据保存失败")
 	}
-	p.cookie = credential
 	return c.KVDelete("expired")
 }
 
 // 访客也能搜索，只有服务端的登录标志能确认Cookie状态。
 func (p *provider) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) {
-	if err := p.syncCookieFromKV(); err != nil {
+	snapshot, err := p.cookieSnapshot()
+	if err != nil || len(snapshot.cookies) == 0 {
 		return pluginsdk.AuthStatus{}, err
 	}
-	if p.cookie == "" {
-		return pluginsdk.AuthStatus{}, nil
-	}
-	status, err := p.checkCookie()
+	verified, active, err := p.checkCookie(snapshot.cookies)
 	if err != nil {
-		return status, err
+		return pluginsdk.AuthStatus{}, err
 	}
-	if status.Authenticated {
-		return status, c.KVDelete("expired")
+	if !active {
+		return pluginsdk.AuthStatus{}, snapshot.expire(c)
 	}
-	digest := sha256.Sum256([]byte(p.cookie))
-	return status, c.KVSet("expired", digest[:])
+	return pluginsdk.AuthStatus{Authenticated: len(verified) != 0}, snapshot.renew(c, verified)
 }
 
-func (p *provider) checkCookie() (pluginsdk.AuthStatus, error) {
-	var result struct {
-		ResponseContext struct {
-			ServiceTrackingParams     []struct{ Params []struct{ Key, Value string } }
-			MainAppWebResponseContext struct{ LoggedOut *bool }
-		}
-	}
-	if err := p.musicRequest("search", map[string]any{"query": "test", "params": songsFilter}, "", &result); err != nil {
+func (p *provider) checkCookie(cookies cookieSet) (cookieSet, bool, error) {
+	var result loginResponse
+	rotation, err := p.musicRequest("search", map[string]any{"query": "test", "params": songsFilter}, "", cookies, &result)
+	if err != nil {
 		if e, ok := errors.AsType[*pluginsdk.Error](err); ok && e.Code == pluginsdk.CodeAuthRequired {
-			return pluginsdk.AuthStatus{}, nil
+			return nil, false, nil
 		}
-		return pluginsdk.AuthStatus{}, err
+		return nil, false, err
 	}
-	if loggedOut := result.ResponseContext.MainAppWebResponseContext.LoggedOut; loggedOut != nil {
-		return pluginsdk.AuthStatus{Authenticated: !*loggedOut}, nil
+	active, known := result.authenticated()
+	if !known || result.Error != nil {
+		return nil, false, errors.New("YouTube Music未返回登录状态")
 	}
-	for _, service := range result.ResponseContext.ServiceTrackingParams {
+	if !active {
+		return nil, false, nil
+	}
+	return p.refreshSession(cookies.merge(rotation, time.Now())), true, nil
+}
+
+type loginResponse struct {
+	Error           *struct{}
+	ResponseContext struct {
+		ServiceTrackingParams     []struct{ Params []struct{ Key, Value string } }
+		MainAppWebResponseContext struct{ LoggedOut *bool }
+	}
+}
+
+func (r *loginResponse) authenticated() (active, known bool) {
+	if loggedOut := r.ResponseContext.MainAppWebResponseContext.LoggedOut; loggedOut != nil {
+		return !*loggedOut, true
+	}
+	for _, service := range r.ResponseContext.ServiceTrackingParams {
 		for _, param := range service.Params {
 			if param.Key == "logged_in" && (param.Value == "0" || param.Value == "1") {
-				return pluginsdk.AuthStatus{Authenticated: param.Value == "1"}, nil
+				return param.Value == "1", true
 			}
 		}
 	}
-	return pluginsdk.AuthStatus{}, errors.New("YouTube Music未返回登录状态")
+	return false, false
+}
+
+// 音乐站首页会轮换API响应中未下发的会话字段。仅在登录检查成功后访问。
+func (p *provider) refreshSession(cookies cookieSet) cookieSet {
+	root := cookies.forPath("/")
+	if !slices.ContainsFunc(root, func(c cookiePair) bool { return c.Name == "LOGIN_INFO" }) {
+		return cookies
+	}
+	req, _ := http.NewRequest(http.MethodGet, origin+"/", nil)
+	req.Header.Set("Cookie", root.header())
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return cookies
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return cookies
+	}
+	rotation := resp.Cookies()
+	for _, c := range rotation {
+		if c.Path == "" {
+			c.Path = "/"
+		}
+	}
+	return cookies.merge(rotation, time.Now())
+}
+
+func (r *loginResponse) canRenew() bool {
+	active, known := r.authenticated()
+	return r.Error == nil && (!known || active)
+}
+
+func (r *playerInfo) canRenew() bool {
+	return r.PlayabilityStatus.Status == "OK" && r.loginResponse.canRenew()
 }

@@ -260,3 +260,28 @@ func TestSearchStopsAtLimit(t *testing.T) {
 		t.Fatalf("result: %+v", out)
 	}
 }
+
+func TestResolveAudioTrackPreferenceAndProbe(t *testing.T) {
+	h := fakeAPI(t, func(_ string, _ map[string]any) string {
+		return `{"playabilityStatus":{"status":"OK"},` + playerDetails + `,"streamingData":{"adaptiveFormats":[
+			{"mimeType":"audio/mp4","url":"https://r.googlevideo.com/descriptive","audioTrack":{"displayName":"English descriptive","audioIsDefault":true},"bitrate":300000},
+			{"mimeType":"audio/mp4","url":"https://r.googlevideo.com/dub","bitrate":256000},
+			{"mimeType":"audio/mp4","url":"https://r.googlevideo.com/default","audioTrack":{"audioIsDefault":true},"bitrate":128000,"contentLength":"1234"},
+			{"mimeType":"audio/webm","url":"https://r.googlevideo.com/original","audioTrack":{"displayName":"Japanese Original"},"bitrate":96000,"contentLength":"9876"}
+		]}}`
+	})
+	var probes []string
+	h.ProbeMedia = func(raw string) (pluginsdk.MediaProbe, error) {
+		probes = append(probes, strings.TrimPrefix(raw, "https://r.googlevideo.com/"))
+		if len(probes) == 1 {
+			return pluginsdk.MediaProbe{Status: http.StatusForbidden}, nil
+		}
+		return pluginsdk.MediaProbe{Status: http.StatusPartialContent, Prefix: []byte("0000ftypdash")}, nil
+	}
+	var out resolved
+	call(t, h, "provider.resolve", input, &out)
+	if !slices.Equal(probes, []string{"original", "default"}) || out.NoAudio != nil || out.Track == nil ||
+		!strings.HasSuffix(out.Track.AudioURL, "/default") || out.Track.Ext != "m4a" || out.Track.BitRate != 128000 || out.Track.Size != 1234 {
+		t.Fatal("failed to select the verified default track after the original failed")
+	}
+}

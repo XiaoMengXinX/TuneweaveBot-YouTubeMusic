@@ -9,11 +9,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
 type playerInfo struct {
+	loginResponse
 	PlayabilityStatus struct{ Status, Reason string }
 	VideoDetails      struct {
 		VideoID, Title, Author, LengthSeconds string
@@ -104,64 +106,93 @@ func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 	if err := p.post("player", map[string]any{"videoId": ref.ID}, result); err != nil {
 		return nil, err
 	}
-	canFallback := result.reloadRequested() && len(result.StreamingData.LicenseInfos) == 0
-	if result.VideoDetails.VideoID != "" && result.VideoDetails.VideoID != ref.ID {
-		return nil, result.validate(ref)
-	}
-	if !canFallback {
+	id := result.VideoDetails.VideoID
+	fallback := result.reloadRequested() && (id == "" || id == ref.ID)
+	if !fallback {
 		if err := result.validate(ref); err != nil {
 			return nil, err
 		}
 	}
-	song := result.summary()
-	track := &pluginsdk.Track{
-		Ref: song.Ref, Title: song.Title, Artists: song.Artists, DurationMS: song.DurationMS,
-		ProviderName: displayName, PageURL: song.PageURL, ShareText: song.ShareText,
-		TagFormat: pluginsdk.TagFormatID3, TagPayload: pluginsdk.Tags{Title: song.Title, Artists: song.Artists},
+
+	play := &playback{
+		track:  pluginsdk.Track{Ref: songRef(ref.ID), ProviderName: displayName},
+		solver: sync.OnceValues(func() (*jsSolver, error) { return p.loadJSSolver(c) }),
+		ctx:    c,
 	}
-	track.URL = ref.URL
-	area := 0
-	for _, thumb := range result.VideoDetails.Thumbnail.Thumbnails {
-		if a := thumb.Width * thumb.Height; a >= area && strings.HasPrefix(thumb.URL, "https://") {
-			track.CoverURL = thumb.URL
-			area = a
-		}
+	play.track.URL = ref.URL
+	if id == ref.ID {
+		play.fillMetadata(&result.playerInfo)
 	}
-	if canFallback {
-		alt, err := p.publicPlayer(ref.ID)
-		if err != nil {
-			if e, ok := errors.AsType[*pluginsdk.Error](err); ok {
-				switch e.Code {
-				case pluginsdk.CodeRateLimited:
-					return nil, err
-				case pluginsdk.CodeAuthRequired:
-					return track, &pluginsdk.NoAudio{Reason: "YouTube公开播放器拒绝访问"}
-				}
+	if !fallback && (play.tryAudio(result) || !play.probeFailed) {
+		return play.result()
+	}
+	p.publicPlayer(play)
+	return play.result()
+}
+
+type playback struct {
+	track  pluginsdk.Track
+	solver func() (*jsSolver, error)
+	ctx    *pluginsdk.Context
+	denied map[string]bool
+
+	pluginErr                 error
+	requestErr                error
+	probeFailed               bool
+	probeReason, decodeReason string
+	restriction, formatReason string
+}
+
+func (play *playback) fillMetadata(info *playerInfo) {
+	song := info.summary()
+	track := &play.track
+	track.Title = cmp.Or(track.Title, song.Title)
+	if len(track.Artists) == 0 {
+		track.Artists = song.Artists
+	}
+	track.DurationMS = cmp.Or(track.DurationMS, song.DurationMS)
+	if track.CoverURL == "" {
+		area := 0
+		for _, thumb := range info.VideoDetails.Thumbnail.Thumbnails {
+			if a := thumb.Width * thumb.Height; a >= area && strings.HasPrefix(thumb.URL, "https://") {
+				track.CoverURL, area = thumb.URL, a
 			}
-			return track, &pluginsdk.NoAudio{Reason: "YouTube公开播放器请求失败"}
-		}
-		if alt != nil {
-			result = alt
-			if track.Title == "" && result.VideoDetails.VideoID == ref.ID {
-				song = result.summary()
-				track.Title, track.Artists, track.DurationMS = song.Title, song.Artists, song.DurationMS
-			}
 		}
 	}
-	reason, err := p.audio(c, result, track)
-	if err != nil {
-		return nil, err
+}
+
+func (play *playback) result() (*pluginsdk.Track, error) {
+	track := &play.track
+	if track.AudioURL == "" && play.pluginErr != nil {
+		return nil, play.pluginErr
 	}
-	if reason != "" {
-		return track, &pluginsdk.NoAudio{Reason: reason}
+	if track.Title == "" {
+		if play.restriction != "" && track.AudioURL == "" {
+			return track, &pluginsdk.NoAudio{Reason: cmp.Or(play.probeReason, play.decodeReason, play.restriction)}
+		}
+		if play.requestErr != nil {
+			return nil, play.requestErr
+		}
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "YouTube Music未返回该歌曲的元数据")
 	}
-	return track, nil
+	track.PageURL, track.ShareText = track.Ref.PageURL, track.Ref.ShareText
+	track.TagFormat = pluginsdk.TagFormatID3
+	track.TagPayload = pluginsdk.Tags{Title: track.Title, Artists: track.Artists}
+	if track.AudioURL != "" {
+		return track, nil
+	}
+	reason := cmp.Or(play.probeReason, play.decodeReason, play.restriction, play.formatReason)
+	if reason == "" && play.requestErr != nil {
+		reason = "YouTube公开播放器请求失败"
+	}
+	return track, &pluginsdk.NoAudio{Reason: cmp.Or(reason, "YouTube Music要求重新加载播放页面，未提供音频直链")}
 }
 
 type audioCandidate struct {
-	format  audioFormat
-	ext     string
-	bitrate int
+	format          *audioFormat
+	ext             string
+	bitrate         int
+	trackPreference int
 }
 
 type audioDecodeError struct {
@@ -170,75 +201,62 @@ type audioDecodeError struct {
 
 func (e *audioDecodeError) Error() string { return e.reason }
 
-type solverLoader struct {
-	provider *provider
-	ctx      *pluginsdk.Context
-	tried    bool
-	solver   *jsSolver
-	err      error
-}
-
-func (l *solverLoader) get() (*jsSolver, error) {
-	if !l.tried {
-		l.tried = true
-		l.solver, l.err = l.provider.loadJSSolver(l.ctx)
+func (play *playback) audioFailure(err error, reason *string) {
+	if e, ok := errors.AsType[*audioDecodeError](err); ok {
+		*reason = cmp.Or(*reason, e.reason)
+		return
 	}
-	return l.solver, l.err
+	play.pluginErr = err
 }
 
-func (p *provider) audio(c *pluginsdk.Context, r *playerResponse, track *pluginsdk.Track) (string, error) {
-	switch status := r.PlayabilityStatus; {
-	case status.Status == "AGE_CHECK_REQUIRED" || status.Status == "AGE_VERIFICATION_REQUIRED":
-		return "YouTube要求验证账号年龄", nil
-	case status.Status == "LOGIN_REQUIRED" || status.Status == "CONTENT_CHECK_REQUIRED":
-		return "YouTube要求登录或验证后才能播放", nil
-	case len(r.StreamingData.LicenseInfos) > 0:
-		return "YouTube Music要求播放许可", nil
-	case r.reloadRequested():
-		return "YouTube Music要求重新加载播放页面，未提供音频直链", nil
-	case status.Status != "OK":
-		if strings.Contains(status.Reason, "not available in your country") {
-			return "当前地区无法播放这首歌", nil
-		}
-		return "YouTube Music当前不允许播放这首歌", nil
+func (play *playback) tryAudio(r *playerResponse) bool {
+	if reason := r.restriction(); reason != "" {
+		play.restriction = cmp.Or(play.restriction, reason)
+		return false
 	}
 	candidates, reason := r.audioCandidates()
-	if len(candidates) == 0 {
-		return reason, nil
-	}
-	loader := &solverLoader{provider: p, ctx: c}
-	var formatReason string
-	var pluginErr error
+	play.formatReason = cmp.Or(play.formatReason, reason)
 	for _, candidate := range candidates {
-		finalURL, err := p.decodeAudioCandidate(candidate, loader)
+		finalURL, err := play.decodeAudioCandidate(candidate.format)
 		if err != nil {
-			if err, ok := errors.AsType[*pluginsdk.Error](err); ok {
-				if pluginErr == nil {
-					pluginErr = err
-				}
-				continue
-			}
-			if decodeErr, ok := errors.AsType[*audioDecodeError](err); ok {
-				if formatReason == "" {
-					formatReason = decodeErr.reason
-				}
-				continue
-			}
-			return "", err
+			play.audioFailure(err, &play.decodeReason)
+			continue
 		}
+		if play.denied[finalURL] {
+			continue
+		}
+		if err := play.probeAudio(finalURL, candidate.ext); err != nil {
+			play.probeFailed = true
+			play.audioFailure(err, &play.probeReason)
+			continue
+		}
+		track := &play.track
 		track.AudioURL = finalURL
 		track.Ext = candidate.ext
 		track.BitRate = candidate.bitrate
 		track.Size, _ = strconv.ParseInt(candidate.format.ContentLength, 10, 64)
-		return "", nil
+		return true
 	}
-	if pluginErr != nil {
-		return "", pluginErr
+	return false
+}
+
+func (r *playerResponse) restriction() string {
+	switch r.PlayabilityStatus.Status {
+	case "AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED":
+		return "YouTube要求验证账号年龄"
+	case "LOGIN_REQUIRED", "CONTENT_CHECK_REQUIRED":
+		return "YouTube要求登录或验证后才能播放"
 	}
-	if formatReason == "" {
-		formatReason = "YouTube Music未提供可直接下载的未加密音频"
+	if len(r.StreamingData.LicenseInfos) > 0 {
+		return "YouTube Music要求播放许可"
 	}
-	return formatReason, nil
+	if r.PlayabilityStatus.Status != "OK" {
+		if strings.Contains(r.PlayabilityStatus.Reason, "not available in your country") {
+			return "当前地区无法播放这首歌"
+		}
+		return "YouTube Music当前不允许播放这首歌"
+	}
+	return ""
 }
 
 func (r *playerResponse) audioCandidates() ([]audioCandidate, string) {
@@ -246,7 +264,8 @@ func (r *playerResponse) audioCandidates() ([]audioCandidate, string) {
 	sawAudio := false
 	sawProtected := false
 	for _, group := range [][]audioFormat{r.StreamingData.AdaptiveFormats, r.StreamingData.Formats} {
-		for _, f := range group {
+		for i := range group {
+			f := &group[i]
 			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.MimeType)), "audio/") {
 				continue
 			}
@@ -259,15 +278,13 @@ func (r *playerResponse) audioCandidates() ([]audioCandidate, string) {
 			if ext == "" {
 				continue
 			}
-			if f.URL != "" {
-				if f.Cipher != "" || f.SignatureCipher != "" {
-					continue
-				}
-			} else if f.SignatureCipher == "" && f.Cipher == "" {
+			hasURL := f.URL != ""
+			hasCipher := f.SignatureCipher != "" || f.Cipher != ""
+			if hasURL == hasCipher {
 				continue
 			}
 			bitrate := cmp.Or(f.AverageBitrate, f.Bitrate)
-			candidates = append(candidates, audioCandidate{format: f, ext: ext, bitrate: bitrate})
+			candidates = append(candidates, audioCandidate{format: f, ext: ext, bitrate: bitrate, trackPreference: f.trackPreference()})
 		}
 	}
 	if len(candidates) == 0 {
@@ -280,6 +297,9 @@ func (r *playerResponse) audioCandidates() ([]audioCandidate, string) {
 		return nil, "YouTube Music未提供音频格式"
 	}
 	slices.SortStableFunc(candidates, func(a, b audioCandidate) int {
+		if order := cmp.Compare(b.trackPreference, a.trackPreference); order != 0 {
+			return order
+		}
 		if (a.ext == "m4a") != (b.ext == "m4a") {
 			if a.ext == "m4a" {
 				return -1
@@ -292,7 +312,7 @@ func (r *playerResponse) audioCandidates() ([]audioCandidate, string) {
 }
 
 func validAudioURL(u *url.URL) bool {
-	if u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.EqualFold(u.Host, u.Hostname()) {
+	if u == nil || u.Scheme != "https" || u.User != nil || u.Host != u.Hostname() || u.Path == "" || u.Path == "/" || u.Fragment != "" {
 		return false
 	}
 	const suffix = ".googlevideo.com"
@@ -307,75 +327,58 @@ func solverLoadError(err error) error {
 	return &audioDecodeError{reason: "无法获取或解析YouTube Music播放器脚本"}
 }
 
-func (p *provider) decodeAudioCandidate(candidate audioCandidate, loader *solverLoader) (string, error) {
-	f := candidate.format
-	var rawURL, encrypted, signatureParam string
-	hasCipher := false
-	if f.URL != "" {
-		rawURL = f.URL
-	} else {
-		cipherText := f.SignatureCipher
-		if cipherText == "" {
-			cipherText = f.Cipher
-		}
-		values, err := url.ParseQuery(cipherText)
+func (play *playback) decodeAudioCandidate(f *audioFormat) (string, error) {
+	var encrypted, signatureParam string
+	rawURL := f.URL
+	if rawURL == "" {
+		values, err := url.ParseQuery(cmp.Or(f.SignatureCipher, f.Cipher))
 		if err != nil {
 			return "", &audioDecodeError{reason: "YouTube Music音频签名格式无效"}
 		}
 		rawURL = values.Get("url")
 		encrypted = values.Get("s")
-		signatureParam = values.Get("sp")
 		if rawURL == "" || encrypted == "" {
 			return "", &audioDecodeError{reason: "YouTube Music音频签名信息不完整"}
 		}
-		hasCipher = true
+		signatureParam = cmp.Or(values.Get("sp"), "signature")
+		if signatureParam == "s" || signatureParam == "n" {
+			return "", &audioDecodeError{reason: "YouTube Music音频签名参数无效"}
+		}
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil || !validAudioURL(u) {
 		return "", &audioDecodeError{reason: "YouTube Music音频地址无效"}
 	}
-	query := u.Query()
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", &audioDecodeError{reason: "YouTube Music音频地址无效"}
+	}
 	if query.Has("s") {
 		return "", &audioDecodeError{reason: "YouTube Music音频仍受签名保护"}
 	}
 	challenge := query.Get("n")
-	rewriteQuery := false
-	if hasCipher {
-		if signatureParam == "" {
-			signatureParam = "signature"
-		}
-		if signatureParam == "s" || signatureParam == "n" {
-			return "", &audioDecodeError{reason: "YouTube Music音频签名参数无效"}
-		}
-		solver, err := loader.get()
-		if err != nil {
-			return "", solverLoadError(err)
-		}
+	if encrypted == "" && challenge == "" {
+		return u.String(), nil
+	}
+	solver, err := play.solver()
+	if err != nil {
+		return "", solverLoadError(err)
+	}
+	if encrypted != "" {
 		signature, err := solver.Signature(encrypted)
 		if err != nil {
 			return "", &audioDecodeError{reason: "无法解析YouTube Music音频签名"}
 		}
 		query.Set(signatureParam, signature)
-		rewriteQuery = true
 	}
 	if challenge != "" {
-		solver, err := loader.get()
-		if err != nil {
-			return "", solverLoadError(err)
-		}
 		solved, err := solver.N(challenge)
 		if err != nil {
 			return "", &audioDecodeError{reason: "无法解析YouTube Music音频参数"}
 		}
 		query.Set("n", solved)
-		rewriteQuery = true
 	}
-	if rewriteQuery {
-		u.RawQuery = query.Encode()
-	}
-	if !validAudioURL(u) || u.Query().Has("s") {
-		return "", &audioDecodeError{reason: "YouTube Music音频地址无效"}
-	}
+	u.RawQuery = query.Encode()
 	return u.String(), nil
 }
 
@@ -385,16 +388,31 @@ type audioFormat struct {
 	Cipher, SignatureCipher, DrmFamily, LicenseURL string
 	DrmFamilies                                    []string
 	IsEncrypted, IsDRM                             bool
+	AudioTrack                                     struct {
+		DisplayName    string
+		AudioIsDefault bool
+	}
 }
 
-func (f audioFormat) protected() bool {
+func (f *audioFormat) trackPreference() int {
+	name := strings.ToLower(f.AudioTrack.DisplayName)
+	switch {
+	case strings.Contains(name, "descriptive"):
+		return -1
+	case strings.Contains(name, "original"):
+		return 2
+	case f.AudioTrack.AudioIsDefault:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (f *audioFormat) protected() bool {
 	return f.DrmFamily != "" || len(f.DrmFamilies) > 0 || f.LicenseURL != "" || f.IsEncrypted || f.IsDRM
 }
 
-func (f audioFormat) audioExt() string {
-	if f.protected() {
-		return ""
-	}
+func (f *audioFormat) audioExt() string {
 	kind, params, err := mime.ParseMediaType(f.MimeType)
 	if err != nil {
 		return ""

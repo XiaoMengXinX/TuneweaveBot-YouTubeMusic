@@ -128,6 +128,7 @@ type shelf struct {
 }
 
 type searchResponse struct {
+	loginResponse
 	Contents struct {
 		TabbedSearchResultsRenderer struct {
 			Tabs []struct {

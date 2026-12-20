@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,41 +21,70 @@ var youtubeCookieNames = map[string]struct{}{
 	"__Secure-1PSIDCC": {}, "__Secure-3PSIDCC": {}, "SIDCC": {},
 }
 
-type cookieSet struct {
-	order  []string
-	values map[string]string
+// 所有音乐站API共用一行Cookie，只能保留覆盖整个目录的条目。
+const musicAPIPath = "/youtubei/v1/"
+
+type cookiePair struct {
+	Name, Value, Domain, Path string
+	Expires                   int64
 }
 
-func newCookieSet() cookieSet { return cookieSet{values: make(map[string]string)} }
+type cookieSet []cookiePair
 
-func (s *cookieSet) set(name, value string) {
-	if _, ok := s.values[name]; !ok {
-		s.order = append(s.order, name)
-	}
-	s.values[name] = value
+func (s cookieSet) index(key cookiePair) int {
+	return slices.IndexFunc(s, func(c cookiePair) bool {
+		// 单行请求头没有作用域信息，收到首次轮换时按名称替换。
+		return c.Name == key.Name && (c.Domain == "" || c.Domain == key.Domain && c.Path == key.Path)
+	})
 }
 
-func (s *cookieSet) delete(name string) {
-	if _, ok := s.values[name]; !ok {
-		return
+func (s *cookieSet) set(c cookiePair) {
+	if i := s.index(c); i >= 0 {
+		(*s)[i] = c
+	} else {
+		*s = append(*s, c)
 	}
-	delete(s.values, name)
-	for i, entry := range s.order {
-		if entry == name {
-			s.order = append(s.order[:i], s.order[i+1:]...)
-			break
+}
+
+func (s cookieSet) forPath(path string) cookieSet {
+	var selected cookieSet
+	for _, c := range s {
+		if !strings.HasPrefix(path, c.Path) {
+			continue
+		}
+		i := slices.IndexFunc(selected, func(old cookiePair) bool { return old.Name == c.Name })
+		if i < 0 {
+			selected = append(selected, c)
+		} else if old := selected[i]; len(c.Path) > len(old.Path) || len(c.Path) == len(old.Path) && len(c.Domain) > len(old.Domain) {
+			selected[i] = c
 		}
 	}
+	return selected
 }
 
 func (s cookieSet) header() string {
-	pairs := make([]string, 0, len(s.order))
-	for _, name := range s.order {
-		if value, ok := s.values[name]; ok {
-			pairs = append(pairs, (&http.Cookie{Name: name, Value: value}).String())
-		}
+	pairs := make([]string, len(s))
+	for i, c := range s {
+		pairs[i] = (&http.Cookie{Name: c.Name, Value: c.Value}).String()
 	}
 	return strings.Join(pairs, "; ")
+}
+
+// 单行格式无法保存作用域和有效期，需要时沿用Netscape格式。
+func (s cookieSet) credential() string {
+	if !slices.ContainsFunc(s, func(c cookiePair) bool { return c.Domain != "" }) {
+		return s.header()
+	}
+	var b strings.Builder
+	for _, c := range s {
+		domain := "music.youtube.com\tFALSE"
+		// 单行输入的其余字段采用YouTube账号Cookie的父域，便于后续按域轮换。
+		if c.Domain != "music.youtube.com" {
+			domain = ".youtube.com\tTRUE"
+		}
+		fmt.Fprintf(&b, "%s\t%s\tTRUE\t%d\t%s\t%s\n", domain, c.Path, c.Expires, c.Name, c.Value)
+	}
+	return b.String()
 }
 
 func allowedCookieName(name string) bool {
@@ -62,45 +92,29 @@ func allowedCookieName(name string) bool {
 	return ok
 }
 
-func parseCookieHeader(raw string) (cookieSet, error) {
-	set := newCookieSet()
-	cookies, err := http.ParseCookie(raw)
-	if err != nil {
-		return cookieSet{}, err
-	}
-	for _, cookie := range cookies {
-		if !allowedCookieName(cookie.Name) {
-			continue
-		}
-		if cookie.Valid() != nil {
-			return cookieSet{}, fmt.Errorf("invalid cookie")
-		}
-		set.set(cookie.Name, cookie.Value)
-	}
-	return set, nil
-}
-
-func cleanCookie(raw string) string {
-	raw = strings.TrimSpace(strings.Trim(strings.TrimSpace(raw), "`"))
-	if raw == "" {
-		return ""
-	}
-	if strings.Contains(raw, "\n") || strings.Contains(raw, "\r") || strings.Count(raw, "\t") >= 6 {
-		return netscapeCookie(raw, time.Now().Unix())
+func parseCookies(raw string) cookieSet {
+	raw = strings.Trim(raw, " \r\n`")
+	if strings.ContainsAny(raw, "\r\n") || strings.Count(raw, "\t") >= 6 {
+		return netscapeCookies(raw, time.Now().Unix())
 	}
 	if prefix, value, ok := strings.Cut(raw, ":"); ok && strings.EqualFold(prefix, "Cookie") {
 		raw = strings.TrimSpace(value)
 	}
-	raw = strings.TrimSuffix(raw, ";")
-	set, err := parseCookieHeader(raw)
+	cookies, err := http.ParseCookie(strings.TrimSuffix(raw, ";"))
 	if err != nil {
-		return ""
+		return nil
 	}
-	return set.header()
+	var set cookieSet
+	for _, cookie := range cookies {
+		if allowedCookieName(cookie.Name) && cookie.Value != "" {
+			set.set(cookiePair{Name: cookie.Name, Value: cookie.Value, Path: "/"})
+		}
+	}
+	return set
 }
 
-func netscapeCookie(raw string, now int64) string {
-	set := newCookieSet()
+func netscapeCookies(raw string, now int64) cookieSet {
+	var set cookieSet
 	for line := range strings.Lines(raw) {
 		last := !strings.HasSuffix(line, "\n")
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
@@ -111,43 +125,37 @@ func netscapeCookie(raw string, now int64) string {
 			continue
 		}
 		fields := strings.Split(line, "\t")
+		// 提交入口会裁掉末行空值前的Tab。
 		if last && len(fields) == 6 {
 			continue
 		}
 		if len(fields) != 7 {
-			return ""
+			return nil
 		}
 		domain := strings.ToLower(strings.TrimPrefix(fields[0], "."))
-		if domain != "music.youtube.com" && domain != "youtube.com" {
+		if !musicCookieDomain(domain) || !musicCookiePath(fields[2]) {
 			continue
 		}
 		if domain == "youtube.com" && !strings.EqualFold(fields[1], "TRUE") {
 			continue
 		}
-		if fields[2] == "" || !cookiePathMatches("/youtubei/v1/player", fields[2]) {
+		if fields[6] == "" || !allowedCookieName(fields[5]) {
 			continue
 		}
 		expires, err := strconv.ParseInt(fields[4], 10, 64)
 		if err != nil || expires != 0 && expires <= now {
 			continue
 		}
-		if !allowedCookieName(fields[5]) {
-			continue
-		}
 		cookie := &http.Cookie{Name: fields[5], Value: fields[6]}
 		if cookie.Valid() != nil {
-			return ""
+			return nil
 		}
-		set.set(cookie.Name, cookie.Value)
+		set.set(cookiePair{cookie.Name, cookie.Value, domain, fields[2], expires})
 	}
-	return set.header()
+	return set
 }
 
-func cookieAuthorization(raw string, now time.Time) string {
-	cookies, err := http.ParseCookie(raw)
-	if err != nil {
-		return ""
-	}
+func (cookies cookieSet) authorization(now time.Time) string {
 	var sid, first, third string
 	for _, cookie := range cookies {
 		switch cookie.Name {
@@ -175,72 +183,54 @@ func cookieAuthorization(raw string, now time.Time) string {
 	return strings.Join(headers, " ")
 }
 
-func validCookieHeader(raw string) bool {
-	if raw == "" || strings.ContainsAny(raw, "\r\n") {
+func musicCookieDomain(domain string) bool {
+	return domain == "music.youtube.com" || domain == "youtube.com"
+}
+
+func musicCookiePath(path string) bool {
+	return path != "" && strings.HasPrefix(musicAPIPath, strings.TrimSuffix(path, "/")+"/")
+}
+
+func validRotation(c *http.Cookie) bool {
+	if !allowedCookieName(c.Name) || c.Valid() != nil {
 		return false
 	}
-	_, err := parseCookieHeader(raw)
-	return err == nil
+	if c.Domain != "" && !musicCookieDomain(strings.ToLower(strings.TrimPrefix(c.Domain, "."))) {
+		return false
+	}
+	// net/http会将格式错误的属性留在Unparsed，不能当成省略作用域。
+	for _, attr := range c.Unparsed {
+		key, _, _ := strings.Cut(attr, "=")
+		if strings.EqualFold(strings.TrimSpace(key), "path") || strings.EqualFold(strings.TrimSpace(key), "domain") {
+			return false
+		}
+	}
+	return c.Path == "" || musicCookiePath(c.Path)
 }
 
-func cookieDomainMatches(domain string) bool {
-	domain = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "."))
-	return domain == "" || domain == "music.youtube.com" || domain == "youtube.com"
-}
-
-func defaultCookiePath(requestPath string) string {
-	if requestPath == "" || requestPath[0] != '/' {
-		return "/"
+func (s cookieSet) merge(cookies []*http.Cookie, now time.Time) cookieSet {
+	if len(cookies) == 0 {
+		return s
 	}
-	if i := strings.LastIndexByte(requestPath, '/'); i > 0 {
-		return requestPath[:i]
-	}
-	return "/"
-}
-
-func cookiePathMatches(requestPath, cookiePath string) bool {
-	if cookiePath == "" {
-		cookiePath = "/"
-	}
-	if cookiePath == "/" || requestPath == cookiePath {
-		return true
-	}
-	return (strings.HasPrefix(requestPath, cookiePath) && strings.HasSuffix(cookiePath, "/")) ||
-		(strings.HasPrefix(requestPath, cookiePath) && len(requestPath) > len(cookiePath) && requestPath[len(cookiePath)] == '/')
-}
-
-func mergeSetCookies(base string, response *http.Response, requestPath string) (string, bool) {
-	set, err := parseCookieHeader(base)
-	if err != nil {
-		set = newCookieSet()
-	}
-	changed := false
-	for _, cookie := range response.Cookies() {
-		if !allowedCookieName(cookie.Name) || !cookieDomainMatches(cookie.Domain) {
+	updated := slices.Clone(s)
+	for _, cookie := range cookies {
+		if !validRotation(cookie) {
 			continue
 		}
-		path := cookie.Path
-		if path == "" {
-			path = defaultCookiePath(requestPath)
-		}
-		if !cookiePathMatches(requestPath, path) {
-			continue
-		}
-		remove := cookie.MaxAge < 0 || !cookie.Expires.IsZero() && cookie.Expires.Before(time.Now())
-		if remove {
-			if _, ok := set.values[cookie.Name]; ok {
-				set.delete(cookie.Name)
-				changed = true
+		pair := cookiePair{Name: cookie.Name, Value: cookie.Value, Domain: cmp.Or(strings.ToLower(strings.TrimPrefix(cookie.Domain, ".")), "music.youtube.com"), Path: cmp.Or(cookie.Path, "/youtubei/v1")}
+		if cookie.MaxAge < 0 || cookie.MaxAge == 0 && !cookie.Expires.IsZero() && !cookie.Expires.After(now) {
+			if i := updated.index(pair); i >= 0 {
+				updated = slices.Delete(updated, i, i+1)
 			}
-			continue
-		}
-		if cookie.Valid() != nil {
-			continue
-		}
-		if set.values[cookie.Name] != cookie.Value {
-			set.set(cookie.Name, cookie.Value)
-			changed = true
+		} else if cookie.Value != "" {
+
+			if cookie.MaxAge > 0 {
+				pair.Expires = now.Unix() + int64(cookie.MaxAge)
+			} else if !cookie.Expires.IsZero() {
+				pair.Expires = cookie.Expires.Unix()
+			}
+			updated.set(pair)
 		}
 	}
-	return set.header(), changed
+	return updated
 }
