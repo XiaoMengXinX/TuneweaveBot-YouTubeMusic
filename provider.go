@@ -2,8 +2,10 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime"
 	"net/url"
 	"slices"
@@ -16,8 +18,21 @@ import (
 
 type playerInfo struct {
 	loginResponse
-	PlayabilityStatus struct{ Status, Reason string }
-	VideoDetails      struct {
+	PlayabilityStatus struct {
+		Status, Reason string
+		ErrorScreen    struct {
+			PlayerErrorMessageRenderer struct {
+				ProceedButton struct {
+					ButtonRenderer struct {
+						Command struct {
+							SignalAction struct{ Signal string }
+						}
+					}
+				}
+			}
+		}
+	}
+	VideoDetails struct {
 		VideoID, Title, Author, LengthSeconds string
 		Thumbnail                             struct {
 			Thumbnails []struct {
@@ -120,13 +135,19 @@ func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 		ctx:    c,
 	}
 	play.track.URL = ref.URL
+	if parts := strings.SplitN(ref.ResolveData, ":", 4); len(parts) == 4 && parts[0] == ref.ID {
+		play.failedClient, play.failedFormat, play.failedURLHash = parts[1], parts[2], parts[3]
+	}
 	if id == ref.ID {
 		play.fillMetadata(&result.playerInfo)
 	}
-	if !fallback && (play.tryAudio(result) || !play.probeFailed) {
+	if !fallback && (play.tryAudio("WEB_REMIX", result) || !play.probeFailed) {
 		return play.result()
 	}
 	p.publicPlayer(play)
+	if play.track.AudioURL == "" && len(play.deferred) > 0 {
+		play.tryCandidates(play.failedClient, play.deferred)
+	}
 	return play.result()
 }
 
@@ -135,6 +156,9 @@ type playback struct {
 	solver func() (*jsSolver, error)
 	ctx    *pluginsdk.Context
 	denied map[string]bool
+
+	failedClient, failedFormat, failedURLHash string
+	deferred                                  []audioCandidate
 
 	pluginErr                 error
 	requestErr                error
@@ -209,20 +233,48 @@ func (play *playback) audioFailure(err error, reason *string) {
 	play.pluginErr = err
 }
 
-func (play *playback) tryAudio(r *playerResponse) bool {
+func (play *playback) rejectPrevious() {
+	play.probeFailed = true
+	play.probeReason = "YouTube音频服务器拒绝访问"
+}
+
+func (play *playback) tryAudio(client string, r *playerResponse) bool {
 	if reason := r.restriction(); reason != "" {
 		play.restriction = cmp.Or(play.restriction, reason)
 		return false
 	}
 	candidates, reason := r.audioCandidates()
 	play.formatReason = cmp.Or(play.formatReason, reason)
+	// 同一客户端的其他格式留到最后，先尝试其他客户端。
+	if client == play.failedClient {
+		play.deferred = candidates
+		play.rejectPrevious()
+		return false
+	}
+	return play.tryCandidates(client, candidates)
+}
+
+func (play *playback) tryCandidates(client string, candidates []audioCandidate) bool {
 	for _, candidate := range candidates {
+		format := strconv.Itoa(candidate.format.Itag)
+		if candidate.format.Itag == 0 {
+			format = candidate.ext + "-" + strconv.Itoa(candidate.bitrate)
+		}
+		format += "/" + url.QueryEscape(candidate.format.AudioTrack.ID)
+		if client == play.failedClient && format == play.failedFormat {
+			continue
+		}
 		finalURL, err := play.decodeAudioCandidate(candidate.format)
 		if err != nil {
 			play.audioFailure(err, &play.decodeReason)
 			continue
 		}
 		if play.denied[finalURL] {
+			continue
+		}
+		urlHash := fmt.Sprintf("%x", sha256.Sum256([]byte(finalURL)))
+		if urlHash == play.failedURLHash {
+			play.rejectPrevious()
 			continue
 		}
 		if err := play.probeAudio(finalURL, candidate.ext); err != nil {
@@ -232,6 +284,7 @@ func (play *playback) tryAudio(r *playerResponse) bool {
 		}
 		track := &play.track
 		track.AudioURL = finalURL
+		track.Extra = map[string]string{"retry_resolve_data": track.ID + ":" + client + ":" + format + ":" + urlHash}
 		track.Ext = candidate.ext
 		track.BitRate = candidate.bitrate
 		track.Size, _ = strconv.ParseInt(candidate.format.ContentLength, 10, 64)
@@ -251,7 +304,9 @@ func (r *playerResponse) restriction() string {
 		return "YouTube Music要求播放许可"
 	}
 	if r.PlayabilityStatus.Status != "OK" {
-		if strings.Contains(r.PlayabilityStatus.Reason, "not available in your country") {
+		reason := r.PlayabilityStatus.Reason
+		if strings.Contains(reason, "not available in your country") ||
+			strings.Contains(reason, "所在的国家/地区") || strings.Contains(reason, "所在的國家/地區") {
 			return "当前地区无法播放这首歌"
 		}
 		return "YouTube Music当前不允许播放这首歌"
@@ -383,14 +438,15 @@ func (play *playback) decodeAudioCandidate(f *audioFormat) (string, error) {
 }
 
 type audioFormat struct {
+	Itag                                           int
 	URL, MimeType, ContentLength                   string
 	AverageBitrate, Bitrate                        int
 	Cipher, SignatureCipher, DrmFamily, LicenseURL string
 	DrmFamilies                                    []string
 	IsEncrypted, IsDRM                             bool
 	AudioTrack                                     struct {
-		DisplayName    string
-		AudioIsDefault bool
+		ID, DisplayName string
+		AudioIsDefault  bool
 	}
 }
 
@@ -399,7 +455,8 @@ func (f *audioFormat) trackPreference() int {
 	switch {
 	case strings.Contains(name, "descriptive"):
 		return -1
-	case strings.Contains(name, "original"):
+	// 多语言播放器会把配音标为默认。原始音轨的ID以.4结尾，显示名称随hl变化。
+	case strings.HasSuffix(f.AudioTrack.ID, ".4") || strings.Contains(name, "original"):
 		return 2
 	case f.AudioTrack.AudioIsDefault:
 		return 1

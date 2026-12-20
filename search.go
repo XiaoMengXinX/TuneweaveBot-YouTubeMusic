@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -9,6 +10,9 @@ import (
 )
 
 const songsFilter = "EgWKAQIIAWoMEAMQBBAJEAoQBRAV"
+
+// 视频的专辑栏可能显示观看次数。
+var playCount = regexp.MustCompile(`^(?:[0-9].*(?: views?| plays|次观看|次觀看|次播放|次收听|次收聽|回視聴|回再生)|조회수 [0-9].*회)$`)
 
 type textRuns struct {
 	SimpleText string
@@ -73,7 +77,7 @@ func (r textRuns) credits(song *pluginsdk.TrackSummary) {
 		}
 		if len(fields) > 1 && song.Album == "" {
 			album := strings.TrimSpace(fields[1])
-			if !strings.HasSuffix(album, " views") && !strings.HasSuffix(album, " view") && !strings.HasSuffix(album, " plays") {
+			if !playCount.MatchString(album) {
 				song.Album = album
 			}
 		}

@@ -16,8 +16,12 @@ import (
 )
 
 func (r *playerResponse) reloadRequested() bool {
-	return r.PlayabilityStatus.Status == "UNPLAYABLE" &&
-		r.PlayabilityStatus.Reason == "The page needs to be reloaded." && len(r.StreamingData.LicenseInfos) == 0
+	status := r.PlayabilityStatus
+	if status.Status != "UNPLAYABLE" || len(r.StreamingData.LicenseInfos) != 0 {
+		return false
+	}
+	signal := status.ErrorScreen.PlayerErrorMessageRenderer.ProceedButton.ButtonRenderer.Command.SignalAction.Signal
+	return signal == "RELOAD_PAGE" || status.Reason == "The page needs to be reloaded."
 }
 
 const watchOrigin = "https://www.youtube.com"
@@ -39,28 +43,28 @@ var publicPlayerClients = []publicClient{
 	{
 		Number: "7", Name: "TVHTML5", Version: "5.20260707", DeviceMake: "Samsung", DeviceModel: "UKS9800",
 		UserAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
-		OSName:    "Tizen", OSVersion: "2.4.0", Language: "en",
+		OSName:    "Tizen", OSVersion: "2.4.0",
 	},
 	{
 		Number: "101", Name: "VISIONOS", Version: "1.02", DeviceMake: "Apple", DeviceModel: "RealityDevice17,1",
 		UserAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-		OSName:    "visionOS", OSVersion: "26.5.23O471", Language: "en",
+		OSName:    "visionOS", OSVersion: "26.5.23O471",
 	},
 	{
 		Number: "3", Name: "ANDROID", Version: "21.26.364", AndroidSDKVersion: 30,
 		UserAgent: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
-		OSName:    "Android", OSVersion: "11", Language: "en",
+		OSName:    "Android", OSVersion: "11",
 	},
 	{
 		Number: "5", Name: "IOS", Version: "21.26.4", DeviceMake: "Apple", DeviceModel: "iPhone16,2",
 		UserAgent: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-		OSName:    "iPhone", OSVersion: "18.3.2.22D82", Language: "en",
+		OSName:    "iPhone", OSVersion: "18.3.2.22D82",
 	},
 	{
-		Number: "7", Name: "TVHTML5", Version: "5.20260707", Language: "en",
+		Number: "7", Name: "TVHTML5", Version: "5.20260707",
 		UserAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
 	},
-	{Number: "1", Name: "WEB", Version: "2.20260708.00.00", Language: "en"},
+	{Number: "1", Name: "WEB", Version: "2.20260708.00.00"},
 }
 
 var publicPageConfig = regexp.MustCompile(`"(INNERTUBE_API_KEY|VISITOR_DATA)"\s*:\s*"((?:\\.|[^"\\])*)"`)
@@ -111,7 +115,7 @@ func (p *provider) publicRequest(req *http.Request) (io.ReadCloser, error) {
 }
 
 func (p *provider) publicPage(id string) (publicPageInfo, error) {
-	req, err := http.NewRequest(http.MethodGet, watchOrigin+"/watch?v="+url.QueryEscape(id), nil)
+	req, err := http.NewRequest(http.MethodGet, watchOrigin+"/watch?v="+url.QueryEscape(id)+"&hl="+url.QueryEscape(p.language), nil)
 	if err != nil {
 		return publicPageInfo{}, err
 	}
@@ -129,6 +133,7 @@ func (p *provider) publicPage(id string) (publicPageInfo, error) {
 }
 
 func (p *provider) publicPlayerRequest(id string, client publicClient, page publicPageInfo, result *playerResponse) error {
+	client.Language = p.language
 	payload := map[string]any{
 		"videoId": id,
 		"playbackContext": map[string]any{
@@ -190,26 +195,26 @@ func (p *provider) publicPlayer(play *playback) {
 			play.publicFailure(err)
 			continue
 		}
-		if play.tryPublic(&alt) {
+		if play.tryPublic(client.Name+"/"+client.DeviceModel, &alt) {
 			return
 		}
 	}
 	if pageErr != nil {
 		play.publicFailure(pageErr)
 	} else if page.player != nil {
-		play.tryPublic(page.player)
+		play.tryPublic("watch", page.player)
 	}
 }
 
 // 受限响应可能只给出原因。采用音频时必须有匹配的videoId。
-func (play *playback) tryPublic(r *playerResponse) bool {
+func (play *playback) tryPublic(client string, r *playerResponse) bool {
 	if id := r.VideoDetails.VideoID; id == play.track.ID {
 		play.fillMetadata(&r.playerInfo)
 	} else if id != "" || r.PlayabilityStatus.Status == "OK" {
 		return false
 	}
 	if play.track.AudioURL == "" && !r.reloadRequested() {
-		play.tryAudio(r)
+		play.tryAudio(client, r)
 	}
 	return play.track.AudioURL != "" && play.track.Title != ""
 }

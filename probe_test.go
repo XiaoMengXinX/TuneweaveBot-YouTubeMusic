@@ -93,3 +93,77 @@ func TestProbeReusesDenialWithinResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadRetryCandidates(t *testing.T) {
+	const primary = "https://r.googlevideo.com/main"
+	const backup = "https://r.googlevideo.com/backup"
+	const other = "https://r.googlevideo.com/other"
+	const formats = `{"playabilityStatus":{"status":"OK"},` + playerDetails + `,"streamingData":{"adaptiveFormats":[
+		{"itag":140,"audioTrack":{"id":"en-US.4","displayName":"英语 (US)原始"},"mimeType":"audio/mp4","url":"` + primary + `","bitrate":128000},
+		{"itag":140,"audioTrack":{"id":"zh-Hans.3","audioIsDefault":true},"mimeType":"audio/mp4","url":"` + backup + `","bitrate":128000}]}}`
+
+	for _, tc := range []struct {
+		name             string
+		music, alternate bool
+		want             string
+	}{
+		{"music to public", true, true, other},
+		{"public to another client", false, true, other},
+		{"other clients unavailable", false, false, backup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := plugintest.New(t)
+			call(t, h, "init", nil, nil)
+			response := formats
+			h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "music.youtube.com" {
+					if tc.music {
+						return reply(response)
+					}
+					return reply(reload)
+				}
+				if req.Method == http.MethodGet {
+					return reply("")
+				}
+				switch req.Header.Get("X-YouTube-Client-Name") {
+				case "7":
+					if !tc.music && strings.Contains(req.Header.Get("User-Agent"), "Tizen") {
+						return reply(response)
+					}
+				case "101":
+					// 不同客户端可能返回同一条已被拒绝的直链。
+					return reply(strings.Replace(playable, "https://r.googlevideo.com/audio", primary, 1))
+				case "3":
+					if tc.alternate {
+						return reply(strings.Replace(playable, "https://r.googlevideo.com/audio", other, 1))
+					}
+				}
+				return reply(reload)
+			})
+			var probes []string
+			h.ProbeMedia = func(raw string) (pluginsdk.MediaProbe, error) {
+				probes = append(probes, raw)
+				return pluginsdk.MediaProbe{Status: 206, Prefix: []byte("0000ftypdash")}, nil
+			}
+			resolve := func(data, want string) string {
+				t.Helper()
+				probes = nil
+				var out resolved
+				ref := pluginsdk.Ref{ID: songID, ResolveData: data}
+				call(t, h, "provider.resolve", map[string]any{"ref": ref}, &out)
+				if out.Track == nil || out.Track.AudioURL != want || len(probes) != 1 || probes[0] != want {
+					t.Fatal("unexpected audio selection or repeated media probe")
+				}
+				return out.Track.Extra["retry_resolve_data"]
+			}
+			data := resolve("", primary)
+			if data == "" || strings.Contains(data, "googlevideo") {
+				t.Fatal("expected an opaque retry hint")
+			}
+			response = strings.Replace(formats, primary, primary+"?renewed=1", 1)
+			resolve(data, tc.want)
+			resolve("", primary+"?renewed=1")
+			resolve(strings.Replace(data, songID, "lmnopqrstuv", 1), primary+"?renewed=1")
+		})
+	}
+}

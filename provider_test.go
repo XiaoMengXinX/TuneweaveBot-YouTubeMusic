@@ -203,6 +203,16 @@ func TestQueueMetadata(t *testing.T) {
 	}
 }
 
+func TestLocalizedQueueCredits(t *testing.T) {
+	for _, count := range []string{"1.8亿次观看", "180萬次播放", "180万 回視聴", "조회수 123만회"} {
+		var song pluginsdk.TrackSummary
+		textRuns{SimpleText: "Artist • " + count}.credits(&song)
+		if song.Album != "" {
+			t.Errorf("play count used as album: %s", song.Album)
+		}
+	}
+}
+
 func TestSearchCreditsWithoutChannel(t *testing.T) {
 	var runs textRuns
 	if err := json.Unmarshal([]byte(`{"runs":[
@@ -217,6 +227,27 @@ func TestSearchCreditsWithoutChannel(t *testing.T) {
 	runs.credits(&song)
 	if !slices.Equal(song.Artists, []string{"KAROL G", "Judeline", "rusowsky"}) || song.Album != "Album" || song.DurationMS != 226000 {
 		t.Fatalf("credits = %+v", song)
+	}
+}
+
+func TestMusicLanguage(t *testing.T) {
+	want := "zh-CN"
+	h := fakeAPI(t, func(endpoint string, payload map[string]any) string {
+		client := payload["context"].(map[string]any)["client"].(map[string]any)
+		if client["hl"] != want || client["gl"] != "US" {
+			t.Errorf("%s: hl=%v gl=%v, want %s US", endpoint, client["hl"], client["gl"], want)
+		}
+		if endpoint == "player" {
+			return playable
+		}
+		return "{}"
+	})
+	call(t, h, "provider.search", map[string]any{"keyword": "Song", "limit": 1}, nil)
+	for _, tc := range []struct{ language, expected string }{{" ja ", "ja"}, {"", "zh-CN"}} {
+		h.Config = map[string]string{"language": tc.language}
+		call(t, h, "init", nil, nil)
+		want = tc.expected
+		call(t, h, "provider.resolve", input, nil)
 	}
 }
 

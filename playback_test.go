@@ -13,6 +13,8 @@ import (
 )
 
 const reload = `{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The page needs to be reloaded."},` + playerDetails + `}`
+const localizedReload = `{"playabilityStatus":{"status":"UNPLAYABLE","reason":"需要重新加载页面。",
+	"errorScreen":{"playerErrorMessageRenderer":{"proceedButton":{"buttonRenderer":{"command":{"signalAction":{"signal":"RELOAD_PAGE"}}}}}}},` + playerDetails + `}`
 const playable = `{"playabilityStatus":{"status":"OK"},` + playerDetails + `,"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","url":"https://r.googlevideo.com/audio"}]}}`
 
 func TestPublicPlayback(t *testing.T) {
@@ -34,6 +36,7 @@ func TestPublicPlayback(t *testing.T) {
 		{"no ID", strings.Replace(playable, songID, "", 1), "", "重新加载"},
 		{"login", `{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}`, "", "登录"},
 		{"region", `{"playabilityStatus":{"status":"UNPLAYABLE","reason":"This video is not available in your country"}}`, "", "地区"},
+		{"region zh", `{"playabilityStatus":{"status":"UNPLAYABLE","reason":"该视频在您所在的国家/地区无法观看。"}}`, "", "地区"},
 		{"page age", reload, "ytInitialPlayerResponse=" + `{"playabilityStatus":{"status":"AGE_CHECK_REQUIRED"}}`, "年龄"},
 		{"malformed", "not JSON", "", "请求失败"},
 		{"age", `{"playabilityStatus":{"status":"AGE_VERIFICATION_REQUIRED"}}`, "", "年龄"},
@@ -61,6 +64,9 @@ func TestPublicPlayback(t *testing.T) {
 					}
 					context := payload["context"].(map[string]any)
 					client := context["client"].(map[string]any)
+					if client["hl"] != "zh-CN" {
+						t.Fatalf("public language = %v", client["hl"])
+					}
 					if req.Header.Get("X-YouTube-Client-Version") != client["clientVersion"] {
 						t.Fatal("client version mismatch")
 					}
@@ -73,7 +79,7 @@ func TestPublicPlayback(t *testing.T) {
 					publicClients = append(publicClients, client["clientName"].(string)+"/"+req.Header.Get("X-YouTube-Client-Name"))
 					return reply(tc.player)
 				}
-				if req.Method != "GET" || req.URL.Path != "/watch" || req.URL.Query().Get("v") != songID {
+				if req.Method != "GET" || req.URL.Path != "/watch" || req.URL.Query().Get("v") != songID || req.URL.Query().Get("hl") != "zh-CN" {
 					t.Fatal("unexpected watch request")
 				}
 				usedPage = true
@@ -158,16 +164,20 @@ func TestPublicPlaybackSkipsOKWithoutAudio(t *testing.T) {
 
 func TestPublicPlayerUsesWebpageContext(t *testing.T) {
 	h := plugintest.New(t)
+	h.Config = map[string]string{"language": "zh-TW"}
 	call(t, h, "init", nil, nil)
 	page := `{"INNERTUBE_API_KEY":"public-key","VISITOR_DATA":"visitor-data"}`
 	h.Transport = transport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host == "music.youtube.com" {
-			return reply(reload)
+			return reply(localizedReload)
 		}
 		if req.URL.Host != "www.youtube.com" || req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Origin") != "" {
 			t.Fatal("public request carried credentials")
 		}
 		if req.Method == http.MethodGet {
+			if req.URL.Query().Get("hl") != "zh-TW" {
+				t.Error("missing configured watch language")
+			}
 			return reply(page)
 		}
 		if req.URL.Query().Get("key") != "public-key" || req.Header.Get("X-Goog-Visitor-Id") != "visitor-data" || req.Header.Get("X-YouTube-Client-Name") != "7" {
@@ -179,6 +189,9 @@ func TestPublicPlayerUsesWebpageContext(t *testing.T) {
 		var payload map[string]any
 		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
+		}
+		if payload["context"].(map[string]any)["client"].(map[string]any)["hl"] != "zh-TW" {
+			t.Error("missing configured public player language")
 		}
 		if payload["contentCheckOk"] != nil || payload["racyCheckOk"] != nil || payload["playbackContext"] == nil {
 			t.Fatal("unexpected public playback context")
@@ -194,7 +207,7 @@ func TestPublicPlayerUsesWebpageContext(t *testing.T) {
 
 func TestPlaybackRestrictions(t *testing.T) {
 	h := fakeAPI(t, func(_ string, _ map[string]any) string {
-		return strings.TrimSuffix(reload, "}") + `,"streamingData":{"licenseInfos":[{}]}}`
+		return strings.TrimSuffix(localizedReload, "}") + `,"streamingData":{"licenseInfos":[{}]}}`
 	})
 	var out resolved
 	call(t, h, "provider.resolve", input, &out)
