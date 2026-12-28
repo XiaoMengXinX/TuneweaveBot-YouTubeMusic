@@ -15,7 +15,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.6.4"
+const pluginVersion = "1.6.5"
 const providerName = "youtubemusic"
 const displayName = "YouTube Music"
 const defaultLanguage = "zh-CN"
