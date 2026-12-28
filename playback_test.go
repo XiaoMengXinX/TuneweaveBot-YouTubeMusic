@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/plugintest"
@@ -449,5 +451,86 @@ func TestPublicPlaybackCompletesMetadataAfterProbe(t *testing.T) {
 	call(t, h, "provider.resolve", input, &out)
 	if calls != 3 || probes != 1 || out.Track == nil || out.Track.Title != "Song" || out.Track.AudioURL == "" || out.NoAudio != nil {
 		t.Fatal("did not combine matching metadata and audio")
+	}
+}
+
+func TestShortCallAllowsFirstProbe(t *testing.T) {
+	h := fakeAPI(t, func(string, map[string]any) string { return playable })
+	setter, ok := any(h).(interface{ SetDeadline(time.Time) })
+	if !ok {
+		t.Skip("当前 SDK 未提供调用截止时间")
+	}
+	setter.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	probes := 0
+	h.ProbeMedia = func(string) (pluginsdk.MediaProbe, error) {
+		probes++
+		return pluginsdk.MediaProbe{Status: 206, Prefix: []byte("0000ftypisom")}, nil
+	}
+	var out resolved
+	call(t, h, "provider.resolve", input, &out)
+	if probes != 1 || out.Track == nil || out.Track.AudioURL == "" {
+		t.Fatalf("probes = %d, result = %+v", probes, out)
+	}
+}
+
+func TestPublicPlayerDeadlineErrors(t *testing.T) {
+	for _, test := range []struct{ name, want string }{
+		{"last player", "context deadline exceeded"},
+		{"page failure before cutoff", "HTTP 502"},
+		{"script", "context deadline exceeded"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := plugintest.New(t)
+				call(t, h, "init", nil, nil)
+				if test.want == "HTTP 502" {
+					setter, ok := any(h).(interface{ SetDeadline(time.Time) })
+					if !ok {
+						t.Skip("当前 SDK 未提供调用截止时间")
+					}
+					setter.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+				}
+				requests := 0
+				h.Transport = transport(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Host == "music.youtube.com" {
+						if test.name == "script" {
+							return reply(strings.Replace(playable, "/audio", "/audio?n=test", 1))
+						}
+						return reply(reload)
+					}
+					if test.name == "script" {
+						return nil, context.DeadlineExceeded
+					}
+					if req.Method == http.MethodGet {
+						if test.want == "HTTP 502" {
+							time.Sleep(700 * time.Millisecond)
+							return &http.Response{StatusCode: 502, Body: http.NoBody}, nil
+						}
+						return reply("")
+					}
+					requests++
+					if requests == len(publicPlayerClients) {
+						return nil, context.DeadlineExceeded
+					}
+					return reply(reload)
+				})
+				if err := h.Call("provider.resolve", input, nil, nil); err == nil || !strings.Contains(err.Error(), test.want) {
+					t.Fatalf("got %v, want %s", err, test.want)
+				}
+			})
+		})
+	}
+}
+
+func TestShortCallSkipsAlternatePlayers(t *testing.T) {
+	h := fakeAPI(t, func(string, map[string]any) string { return reload })
+	setter, ok := any(h).(interface{ SetDeadline(time.Time) })
+	if !ok {
+		t.Skip("当前 SDK 未提供调用截止时间")
+	}
+	setter.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	err := h.Call("provider.resolve", input, nil, nil)
+	if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != pluginsdk.CodeInternal || !strings.Contains(e.Message, "剩余时间") {
+		t.Fatalf("error = %v", err)
 	}
 }

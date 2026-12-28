@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
@@ -249,6 +251,21 @@ type playback struct {
 	restriction, formatReason string
 }
 
+// 播放器切换和下一轮探测都可能产生新的网络请求。使用本次 Resolve 的截止时间。
+func (play *playback) canContinue() bool {
+	host, ok := any(play.ctx).(interface{ Remaining() (time.Duration, bool) })
+	if !ok {
+		return true
+	}
+	if left, timed := host.Remaining(); timed && left < time.Second {
+		if play.pluginErr == nil {
+			play.pluginErr = cmp.Or(play.requestErr, errors.New("播放器请求剩余时间不足"))
+		}
+		return false
+	}
+	return true
+}
+
 func (play *playback) fillMetadata(info *playerInfo) {
 	song := info.summary()
 	track := &play.track
@@ -341,7 +358,7 @@ func (play *playback) tryAudio(client string, r *playerResponse) bool {
 }
 
 func (play *playback) tryCandidates(client string, candidates []audioCandidate) bool {
-	for _, candidate := range candidates {
+	for i, candidate := range candidates {
 		format := strconv.Itoa(candidate.format.Itag)
 		if candidate.format.Itag == 0 {
 			format = candidate.ext + "-" + strconv.Itoa(candidate.bitrate)
@@ -349,6 +366,9 @@ func (play *playback) tryCandidates(client string, candidates []audioCandidate) 
 		format += "/" + url.QueryEscape(candidate.format.AudioTrack.ID)
 		if client == play.failedClient && format == play.failedFormat {
 			continue
+		}
+		if (i > 0 || play.probeFailed) && !play.canContinue() {
+			return false
 		}
 		finalURL, err := play.decodeAudioCandidate(candidate.format)
 		if err != nil {
@@ -461,7 +481,14 @@ func validAudioURL(u *url.URL) bool {
 	return len(host) > len(suffix) && strings.HasSuffix(host, suffix) && host[0] != '.'
 }
 
+func requestInterrupted(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
 func solverLoadError(err error) error {
+	if requestInterrupted(err) {
+		return err
+	}
 	if pluginErr, ok := errors.AsType[*pluginsdk.Error](err); ok {
 		return pluginErr
 	}

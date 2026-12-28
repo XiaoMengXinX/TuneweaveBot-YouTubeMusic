@@ -176,6 +176,10 @@ func (p *provider) publicPlayerRequest(id string, client publicClient, page publ
 }
 
 func (play *playback) publicFailure(err error) {
+	if requestInterrupted(err) {
+		play.pluginErr = cmp.Or(play.pluginErr, err)
+		return
+	}
 	if e, ok := errors.AsType[*pluginsdk.Error](err); ok {
 		switch e.Code {
 		case pluginsdk.CodeRateLimited:
@@ -190,9 +194,18 @@ func (play *playback) publicFailure(err error) {
 }
 
 func (p *provider) publicPlayer(play *playback, locale string) {
+	if !play.canContinue() {
+		return
+	}
 	id := play.track.ID
 	page, pageErr := p.publicPage(id, locale)
+	if pageErr != nil {
+		play.publicFailure(pageErr)
+	}
 	for _, client := range publicPlayerClients {
+		if !play.canContinue() {
+			break
+		}
 		client.Language = locale
 		var alt playerResponse
 		if err := p.publicPlayerRequest(id, client, page, &alt); err != nil {
@@ -203,9 +216,7 @@ func (p *provider) publicPlayer(play *playback, locale string) {
 			return
 		}
 	}
-	if pageErr != nil {
-		play.publicFailure(pageErr)
-	} else if page.player != nil {
+	if page.player != nil {
 		play.tryPublic("watch", page.player)
 	}
 }
