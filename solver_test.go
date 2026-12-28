@@ -333,6 +333,9 @@ func TestCipherFormatsAndFallbacks(t *testing.T) {
 		if out.Track == nil || out.Track.Title != "Song" || out.NoAudio == nil || !strings.Contains(out.NoAudio.Reason, "播放器脚本") {
 			t.Fatalf("unexpected no audio %+v", out)
 		}
+		if strings.Contains(out.NoAudio.Reason, "HTTP 500") || len(h.Logs) != 1 || !strings.Contains(h.Logs[0].Message, "HTTP 500") {
+			t.Fatalf("script diagnostics: %+v", h.Logs)
+		}
 	})
 }
 

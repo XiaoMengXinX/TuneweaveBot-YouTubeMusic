@@ -162,7 +162,7 @@ func scriptHTTPError(status int) error {
 func (p *provider) playerVersion() (string, error) {
 	resp, err := p.client.Get("https://www.youtube.com/iframe_api")
 	if err != nil {
-		return "", fmt.Errorf("YouTube播放器版本请求失败")
+		return "", requestError("播放器版本请求失败", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -183,7 +183,7 @@ func (p *provider) playerScript(version string) ([]byte, error) {
 	url := "https://www.youtube.com/s/player/" + version + "/player_ias.vflset/en_US/base.js"
 	resp, err := p.client.Get(url)
 	if err != nil {
-		return nil, fmt.Errorf("YouTube播放器脚本请求失败")
+		return nil, requestError("播放器脚本请求失败", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -205,7 +205,7 @@ func (p *provider) loadJSSolver(c *pluginsdk.Context) (*jsSolver, error) {
 	if c != nil {
 		raw, found, err := c.KVGet(solverCacheKey)
 		if err != nil {
-			c.Log(pluginsdk.LevelWarn, "读取播放器求解缓存失败，重新解析播放器脚本")
+			c.Log(pluginsdk.LevelWarn, requestError("读取播放器求解缓存失败，重新解析播放器脚本", err).Error())
 		} else if found {
 			oldCache = raw
 			if cachedVersion, code, ok := decodeSolverCache(raw); ok && cachedVersion == version {
@@ -221,21 +221,21 @@ func (p *provider) loadJSSolver(c *pluginsdk.Context) (*jsSolver, error) {
 	}
 	reduced, err := extractPlayerSolver(script)
 	if err != nil {
-		return nil, fmt.Errorf("YouTube音乐播放器脚本解析失败: %w", err)
+		return nil, fmt.Errorf("播放器脚本解析失败（%T）", err)
 	}
 	if len(reduced) == 0 || len(reduced) > maxReducedSolverBytes {
 		return nil, fmt.Errorf("YouTube音乐播放器求解代码大小无效")
 	}
 	solver, err := newJSSolver(string(reduced))
 	if err != nil {
-		return nil, fmt.Errorf("YouTube音乐播放器求解代码无效: %w", err)
+		return nil, fmt.Errorf("播放器求解代码无效（%T）", err)
 	}
 	if err := solver.init(); err != nil {
-		return nil, fmt.Errorf("YouTube音乐播放器求解代码执行失败: %w", err)
+		return nil, fmt.Errorf("播放器求解代码执行失败（%T）", err)
 	}
 	if c != nil {
 		if _, err := c.KVCompareAndSwap(solverCacheKey, oldCache, encodeSolverCache(version, reduced)); err != nil {
-			c.Log(pluginsdk.LevelWarn, "保存播放器求解缓存失败，本次继续使用解析结果")
+			c.Log(pluginsdk.LevelWarn, requestError("保存播放器求解缓存失败，本次继续使用解析结果", err).Error())
 		}
 	}
 	return solver, nil

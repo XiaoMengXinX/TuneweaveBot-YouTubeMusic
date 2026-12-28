@@ -43,7 +43,7 @@ func (p *provider) Apply(c *pluginsdk.Context, credential string) error {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "YouTube Music Cookie格式错误")
 	}
 	if err := c.KVSet("cookie", []byte(cookies.credential())); err != nil {
-		return errors.New("YouTube Music凭据保存失败")
+		return requestError("凭据保存失败", err)
 	}
 	return c.KVDelete("expired")
 }

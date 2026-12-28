@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -91,6 +93,23 @@ func (p *provider) initPlugin(c *pluginsdk.Context, credential string) error {
 
 type musicResponse interface{ canRenew() bool }
 
+// 登录失败时的底层错误可能包含 Cookie 或 URL。
+func requestError(action string, err error) error {
+	host, _ := errors.AsType[*pluginsdk.Error](err)
+
+	if sdk, ok := any(host).(interface{ LogCause() error }); ok && host != nil {
+		if cause := sdk.LogCause(); cause != nil {
+			return fmt.Errorf("%s：%w", action, cause)
+		}
+	}
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, io.EOF, io.ErrUnexpectedEOF} {
+		if errors.Is(err, cause) || (host != nil && host.Message == cause.Error()) {
+			return fmt.Errorf("%s：%w", action, cause)
+		}
+	}
+	return errors.New(action)
+}
+
 func (p *provider) post(endpoint string, payload map[string]any, result musicResponse) error {
 	return p.postLocale(endpoint, payload, "", result)
 }
@@ -107,7 +126,7 @@ func (p *provider) postLocale(endpoint string, payload map[string]any, locale st
 	rotation, err := p.musicRequest(endpoint, payload, locale, cookies, result)
 	if err == nil && len(rotation) != 0 && result.canRenew() {
 		if err := snapshot.renew(p.host, cookies.merge(rotation, time.Now())); err != nil && err != errSessionChanged {
-			p.host.Log(pluginsdk.LevelWarn, "保存更新后的会话失败")
+			p.host.Log(pluginsdk.LevelWarn, requestError("保存更新后的会话失败", err).Error())
 		}
 	}
 	return err
@@ -142,7 +161,7 @@ func (p *provider) sendRequest(base, endpoint string, payload map[string]any, cl
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("YouTube Music %s请求失败", endpoint)
+		return nil, requestError(endpoint+" 请求失败", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -166,11 +185,17 @@ func (p *provider) sendRequest(base, endpoint string, payload map[string]any, cl
 		rotation = resp.Cookies()
 	}
 	decoder := json.NewDecoder(resp.Body)
-	if err := decoder.Decode(&result); err != nil || result == nil {
+	if err := decoder.Decode(&result); err != nil {
+		return nil, fmt.Errorf("解析 %s 响应失败：%w", endpoint, err)
+	}
+	if result == nil {
 		return nil, fmt.Errorf("YouTube Music %s响应格式异常", endpoint)
 	}
 	if len(rotation) != 0 {
 		if _, err := decoder.Token(); err != io.EOF {
+			if err != nil {
+				return nil, fmt.Errorf("读取 %s 响应失败：%w", endpoint, err)
+			}
 			return nil, fmt.Errorf("YouTube Music %s响应格式异常", endpoint)
 		}
 	}

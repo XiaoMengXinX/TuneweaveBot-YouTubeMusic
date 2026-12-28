@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
@@ -14,7 +15,7 @@ func (play *playback) probeAudio(rawURL, ext string) error {
 	}
 	result, err := c.ProbeMedia(rawURL)
 	if err != nil {
-		return &audioDecodeError{reason: "YouTube音频服务器请求失败"}
+		return requestError("音频探测失败", err)
 	}
 	switch result.Status {
 	case http.StatusTooManyRequests:
@@ -27,7 +28,7 @@ func (play *playback) probeAudio(rawURL, ext string) error {
 		}
 		return &audioDecodeError{reason: "YouTube音频文件格式无效"}
 	default:
-		return &audioDecodeError{reason: "YouTube音频服务器请求失败"}
+		return fmt.Errorf("音频探测失败（HTTP %d）", result.Status)
 	}
 	if play.denied == nil {
 		play.denied = make(map[string]bool)

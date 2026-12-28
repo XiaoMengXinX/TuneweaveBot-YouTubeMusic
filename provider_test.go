@@ -114,6 +114,23 @@ func TestMetadataAndResolve(t *testing.T) {
 	}
 }
 
+func TestPlaybackStatusLog(t *testing.T) {
+	h := fakeAPI(t, func(_ string, _ map[string]any) string {
+		return fmt.Sprintf(`{%s,"playabilityStatus":{"status":"UNPLAYABLE","reason":"upstream detail"}}`, playerDetails)
+	})
+	var out resolved
+	call(t, h, "provider.resolve", input, &out)
+	if out.NoAudio == nil || strings.Contains(out.NoAudio.Reason, "upstream detail") {
+		t.Fatalf("unexpected user message: %+v", out.NoAudio)
+	}
+	for _, entry := range h.Logs {
+		if entry.Level == pluginsdk.LevelDebug && strings.Contains(entry.Message, "UNPLAYABLE upstream detail") {
+			return
+		}
+	}
+	t.Fatalf("missing playback detail: %+v", h.Logs)
+}
+
 func TestBlockedAudio(t *testing.T) {
 	const direct = `{"mimeType":"audio/mp4","url":"https://r.googlevideo.com/audio"}`
 	for _, tc := range []struct{ status, format string }{
@@ -181,6 +198,11 @@ func TestPlayerLoginRequired(t *testing.T) {
 	err := h.Call("provider.resolve", input, nil, nil)
 	if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != pluginsdk.CodeAuthRequired {
 		t.Fatalf("login required: %v", err)
+	}
+	if !slices.ContainsFunc(h.Logs, func(entry plugintest.LogEntry) bool {
+		return entry.Level == pluginsdk.LevelDebug && strings.Contains(entry.Message, "LOGIN_REQUIRED Sign in")
+	}) {
+		t.Fatalf("missing login status: %+v", h.Logs)
 	}
 }
 

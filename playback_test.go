@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -298,6 +299,18 @@ func TestPublicPlaybackContinuesAfterAudioFailure(t *testing.T) {
 	}
 	if out.Track.Title != "Music" || out.Track.DurationMS != 123000 || out.Track.CoverURL == "" || !slices.Equal(out.Track.Artists, []string{"Artist"}) {
 		t.Fatal("partial music metadata was lost or not completed")
+	}
+}
+
+func TestProbeNetworkFailure(t *testing.T) {
+	h := plugintest.New(t)
+	call(t, h, "init", nil, nil)
+	h.Transport = transport(func(*http.Request) (*http.Response, error) { return reply(playable) })
+	h.ProbeMedia = func(string) (pluginsdk.MediaProbe, error) { return pluginsdk.MediaProbe{}, context.DeadlineExceeded }
+	var out resolved
+	err := h.Call("provider.resolve", input, nil, &out)
+	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") || strings.Contains(err.Error(), "googlevideo") || out.NoAudio != nil {
+		t.Fatalf("probe: %v", err)
 	}
 }
 

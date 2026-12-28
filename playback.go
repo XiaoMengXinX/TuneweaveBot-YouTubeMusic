@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -96,7 +97,7 @@ func parsePublicPage(body []byte) publicPageInfo {
 func (p *provider) publicRequest(req *http.Request) (io.ReadCloser, error) {
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube公开播放器请求失败")
+		return nil, requestError("公开播放器请求失败", err)
 	}
 	if resp.StatusCode == http.StatusOK {
 		return resp.Body, nil
@@ -110,7 +111,7 @@ func (p *provider) publicRequest(req *http.Request) (io.ReadCloser, error) {
 	case http.StatusNotFound:
 		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "YouTube公开播放器未找到该歌曲")
 	default:
-		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube公开播放器请求失败")
+		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, fmt.Sprintf("公开播放器请求失败（HTTP %d）", resp.StatusCode))
 	}
 }
 
@@ -127,7 +128,7 @@ func (p *provider) publicPage(id, locale string) (publicPageInfo, error) {
 	defer resp.Close()
 	body, err := io.ReadAll(resp)
 	if err != nil {
-		return publicPageInfo{}, pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube播放页读取失败")
+		return publicPageInfo{}, fmt.Errorf("播放页读取失败：%w", err)
 	}
 	return parsePublicPage(body), nil
 }
@@ -165,7 +166,10 @@ func (p *provider) publicPlayerRequest(id string, client publicClient, page publ
 		return err
 	}
 	defer resp.Close()
-	if err := json.NewDecoder(resp).Decode(result); err != nil || result.PlayabilityStatus.Status == "" {
+	if err := json.NewDecoder(resp).Decode(result); err != nil {
+		return fmt.Errorf("解析公开播放器响应失败：%w", err)
+	}
+	if result.PlayabilityStatus.Status == "" {
 		return pluginsdk.Fail(pluginsdk.CodeInternal, "YouTube公开播放器响应格式异常")
 	}
 	return nil

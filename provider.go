@@ -52,6 +52,12 @@ type playerResponse struct {
 	}
 }
 
+func (result *playerInfo) logStatus(c *pluginsdk.Context, id, client string) {
+	if status := result.PlayabilityStatus; status.Status != "OK" && status.Status != "" {
+		c.Log(pluginsdk.LevelDebug, strings.TrimSpace(fmt.Sprintf("歌曲 %s %s 播放状态 %s %s", id, client, status.Status, status.Reason)))
+	}
+}
+
 func (result *playerInfo) validate(ref pluginsdk.Ref) error {
 	details := result.VideoDetails
 	if details.VideoID != ref.ID || strings.TrimSpace(details.Title) == "" {
@@ -184,14 +190,21 @@ func (p *provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.
 			result.VideoDetails.Title = song.Title
 		}
 		if err := result.validate(ref); err != nil {
+			result.logStatus(c, ref.ID, "WEB_REMIX")
 			return nil, err
 		}
 	}
 
 	play := &playback{
-		track:  pluginsdk.Track{Ref: songRef(ref.ID), ProviderName: displayName},
-		solver: sync.OnceValues(func() (*jsSolver, error) { return p.loadJSSolver(c) }),
-		ctx:    c,
+		track: pluginsdk.Track{Ref: songRef(ref.ID), ProviderName: displayName},
+		solver: sync.OnceValues(func() (*jsSolver, error) {
+			solver, err := p.loadJSSolver(c)
+			if err != nil {
+				c.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s 加载播放器脚本失败：%v", ref.ID, err))
+			}
+			return solver, err
+		}),
+		ctx: c,
 	}
 	play.track.URL = ref.URL
 	if parts := strings.SplitN(ref.ResolveData, ":", 4); len(parts) == 4 && parts[0] == ref.ID {
@@ -276,6 +289,7 @@ func (play *playback) result() (*pluginsdk.Track, error) {
 	}
 	reason := cmp.Or(play.probeReason, play.decodeReason, play.restriction, play.formatReason)
 	if reason == "" && play.requestErr != nil {
+		play.ctx.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s 播放器请求未完成：%v", track.ID, play.requestErr))
 		reason = "YouTube公开播放器请求失败"
 	}
 	return track, &pluginsdk.NoAudio{Reason: cmp.Or(reason, "YouTube Music要求重新加载播放页面，未提供音频直链")}
@@ -299,7 +313,9 @@ func (play *playback) audioFailure(err error, reason *string) {
 		*reason = cmp.Or(*reason, e.reason)
 		return
 	}
-	play.pluginErr = err
+	if e, ok := errors.AsType[*pluginsdk.Error](play.pluginErr); !ok || e.Code != pluginsdk.CodeRateLimited {
+		play.pluginErr = err
+	}
 }
 
 func (play *playback) rejectPrevious() {
@@ -309,6 +325,7 @@ func (play *playback) rejectPrevious() {
 
 func (play *playback) tryAudio(client string, r *playerResponse) bool {
 	if reason := r.restriction(); reason != "" {
+		r.logStatus(play.ctx, play.track.ID, client)
 		play.restriction = cmp.Or(play.restriction, reason)
 		return false
 	}
