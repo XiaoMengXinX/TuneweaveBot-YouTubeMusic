@@ -107,7 +107,7 @@ func (p *provider) postLocale(endpoint string, payload map[string]any, locale st
 	rotation, err := p.musicRequest(endpoint, payload, locale, cookies, result)
 	if err == nil && len(rotation) != 0 && result.canRenew() {
 		if err := snapshot.renew(p.host, cookies.merge(rotation, time.Now())); err != nil && err != errSessionChanged {
-			p.host.Log(pluginsdk.LevelWarn, "保存YouTube Music会话失败")
+			p.host.Log(pluginsdk.LevelWarn, "保存更新后的会话失败")
 		}
 	}
 	return err

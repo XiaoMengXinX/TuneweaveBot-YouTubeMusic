@@ -205,7 +205,7 @@ func (p *provider) loadJSSolver(c *pluginsdk.Context) (*jsSolver, error) {
 	if c != nil {
 		raw, found, err := c.KVGet(solverCacheKey)
 		if err != nil {
-			c.Log(pluginsdk.LevelWarn, "读取YouTube Music播放器求解缓存失败")
+			c.Log(pluginsdk.LevelWarn, "读取播放器求解缓存失败，重新解析播放器脚本")
 		} else if found {
 			oldCache = raw
 			if cachedVersion, code, ok := decodeSolverCache(raw); ok && cachedVersion == version {
@@ -235,7 +235,7 @@ func (p *provider) loadJSSolver(c *pluginsdk.Context) (*jsSolver, error) {
 	}
 	if c != nil {
 		if _, err := c.KVCompareAndSwap(solverCacheKey, oldCache, encodeSolverCache(version, reduced)); err != nil {
-			c.Log(pluginsdk.LevelWarn, "保存YouTube Music播放器求解缓存失败")
+			c.Log(pluginsdk.LevelWarn, "保存播放器求解缓存失败，本次继续使用解析结果")
 		}
 	}
 	return solver, nil
