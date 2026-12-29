@@ -72,6 +72,15 @@ func TestProbeSkipsWrongContainer(t *testing.T) {
 	if n != 2 || out.Track == nil || !strings.HasSuffix(out.Track.AudioURL, "/audio") {
 		t.Fatal("wrong container passed probe")
 	}
+	var detail string
+	for _, entry := range h.Logs {
+		if entry.Level == pluginsdk.LevelDebug {
+			detail += entry.Message
+		}
+	}
+	if !strings.Contains(detail, "探测未通过") || !strings.Contains(detail, "探测通过") || strings.Contains(detail, "googlevideo.com") {
+		t.Fatalf("probe diagnostics: %s", detail)
+	}
 }
 
 func TestProbeReusesDenialWithinResolve(t *testing.T) {

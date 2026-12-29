@@ -384,11 +384,15 @@ func (play *playback) tryCandidates(client string, candidates []audioCandidate) 
 			continue
 		}
 		if err := play.probeAudio(finalURL, candidate.ext); err != nil {
+			play.ctx.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s %s %s 探测未通过：%v", play.track.ID, client, candidate.ext, err))
 			play.probeFailed = true
 			play.audioFailure(err, &play.probeReason)
 			continue
 		}
 		track := &play.track
+		if play.ctx.CanProbeMedia && (play.probeFailed || play.failedClient != "") {
+			play.ctx.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s %s %s 探测通过", track.ID, client, candidate.ext))
+		}
 		track.AudioURL = finalURL
 		track.Extra = map[string]string{"retry_resolve_data": track.ID + ":" + client + ":" + format + ":" + urlHash}
 		track.Ext = candidate.ext
